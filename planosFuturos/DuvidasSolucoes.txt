@@ -1,0 +1,47 @@
+Fase1.
+Faz desse plano o seu plano:
+C:\Users\ggbzr\Documents\Projetos\IA_AcessoRemoto\planosFuturos\FasesEvolucao.md
+Bom agora vamos focar na Fase1 do plano, analise o que precisa para iniciar e testar, e me de um novo plano focado na fase1 por favor
+Já elabore os casos de testes referente ao que foi alterado
+
+
+
+
+ok O modulo Android também pode permitir o acesso no celular?
+
+ok falou que não por enquanto -> Tem como vc dar sequencia no plano quando tiver uma sessão utilizável, colocar imagem que printei
+
+ok Agora, sobre a maquina virtual da Oracle, que está o modulo servidor, ela aguanta trabalhar com esse modulo tranquilamente?
+ou depende de quantos acessos estão ocorrendo em um determinado período?
+monte um outro plano analisando isso e detalhe para mim, por favor
+Resposta:
+Sua VM aguenta?
+Para uso pessoal/pequena empresa (1-20 sessoes simultaneas): SIM, tranquilamente. Sem nenhum problema.
+O gargalo principal e a bandwidth de rede (~480 Mbps), nao CPU nem memoria. Cada sessao ativa consome ~50-100 KB/s, entao:
+Sessoes	Funciona?
+1-20	Perfeito
+20-50	Bom
+50-100	Comeca a degradar
+200+	Nao recomendado
+Se sua conta e Always Free (nunca fez upgrade):
+Nao tem cobranca. A bandwidth de ~480 Mbps e um limite fisico (rate cap), nao uma cota. Se voce tentar enviar mais que 480 Mbps, o trafego simplesmente e reduzido/descartado — nunca passa disso. E como um limite de velocidade na estrada: voce nao consegue ir mais rapido, mas nao leva multa.
+Se sua conta e Pay As You Go (com Always Free resources):
+Ai tem uma nuance:
+Os recursos Always Free continuam gratuitos
+Mas existe um limite de 10 TB/mes de trafego de saida incluido
+Acima de 10 TB: cobrado ~$0.0085/GB (R$0,05/GB aprox.)
+Fazendo a conta com sua carga:
+Sessoes simultaneas	Bandwidth	Trafego/mes	Custo
+1-5	~500 KB/s	~1.3 TB	Gratis
+20	~2 MB/s	~5.2 TB	Gratis
+40	~4 MB/s	~10.4 TB	Limite!
+100	~10 MB/s	~26 TB	~$136/mes
+Como verificar seu tipo de conta:
+Na Oracle Cloud Console: Menu > Billing > Account Type
+Se aparecer "Always Free" ou "Free Tier": sem cobranca possivel
+Se aparecer "Pay As You Go" ou "Universal Credits": pode ter cobranca alem do free tier
+Recomendacao:
+Se voce esta no Always Free puro, relaxe — nao tem surpresa na fatura. A Oracle simplesmente limita a velocidade, nao cobra extra.
+Quer que eu adicione essa informacao de custos/limites na secao de analise de capacidade do plano?
+
+

@@ -89,7 +89,7 @@ partial class FormCliente
 
         txtServidor = new TextBox
         {
-            Text = "localhost",
+            Text = "64.181.179.174",
             Location = new Point(85, 27),
             Size = new Size(180, 25),
             BackColor = Color.FromArgb(49, 50, 68),

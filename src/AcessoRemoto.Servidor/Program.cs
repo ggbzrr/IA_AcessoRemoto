@@ -1,7 +1,7 @@
 ﻿using AcessoRemoto.Comum;
 using AcessoRemoto.Servidor;
 
-Console.Title = "Acesso Remoto - Servidor Relay";
+try { Console.Title = "Acesso Remoto - Servidor Relay"; } catch { }
 Console.WriteLine("===========================================");
 Console.WriteLine("   ACESSO REMOTO - SERVIDOR RELAY");
 Console.WriteLine("===========================================");
