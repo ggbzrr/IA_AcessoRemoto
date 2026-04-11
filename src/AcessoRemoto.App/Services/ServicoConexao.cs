@@ -1,4 +1,5 @@
 using System.Net.Sockets;
+using System.Security.Authentication;
 using AcessoRemoto.Comum;
 
 namespace AcessoRemoto.App.Services;
@@ -21,7 +22,22 @@ public class ServicoConexao : IDisposable
         _cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         _tcpClient = new TcpClient();
         await _tcpClient.ConnectAsync(servidor, porta, _cts.Token);
-        _protocolo = new ProtocoloStream(_tcpClient.GetStream());
+
+        var networkStream = _tcpClient.GetStream();
+        try
+        {
+            var sslStream = await TlsHelper.EnvolverComoClienteAsync(
+                networkStream, servidor, ConfiguracaoTls.ThumbprintServidor, _cts.Token);
+            _protocolo = new ProtocoloStream(sslStream);
+        }
+        catch (AuthenticationException)
+        {
+            _tcpClient.Dispose();
+            throw new Exception(
+                "Servidor não reconhecido - thumbprint inválido. " +
+                "Verifique o thumbprint em ConfiguracaoTls.cs");
+        }
+
         Conectado = true;
     }
 

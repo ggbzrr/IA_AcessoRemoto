@@ -1,17 +1,15 @@
-using System.Net.Sockets;
-
 namespace AcessoRemoto.Comum;
 
 /// <summary>
-/// Lê e escreve mensagens do protocolo sobre um NetworkStream.
+/// Lê e escreve mensagens do protocolo sobre um Stream (NetworkStream, SslStream, etc).
 /// </summary>
 public class ProtocoloStream : IDisposable
 {
-    private readonly NetworkStream _stream;
+    private readonly Stream _stream;
     private readonly SemaphoreSlim _escritaLock = new(1, 1);
     private bool _disposed;
 
-    public ProtocoloStream(NetworkStream stream)
+    public ProtocoloStream(Stream stream)
     {
         _stream = stream;
     }

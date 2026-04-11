@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using AcessoRemoto.Comum;
 
 namespace AcessoRemoto.Servidor;
@@ -27,11 +28,13 @@ public class ServidorRelay
 {
     private readonly ConcurrentDictionary<string, Sessao> _sessoes = new();
     private readonly int _porta;
+    private readonly X509Certificate2? _certificado;
     private TcpListener? _listener;
 
-    public ServidorRelay(int porta = Configuracao.PortaPadrao)
+    public ServidorRelay(int porta = Configuracao.PortaPadrao, X509Certificate2? certificado = null)
     {
         _porta = porta;
+        _certificado = certificado;
     }
 
     public async Task IniciarAsync(CancellationToken ct)
@@ -64,10 +67,27 @@ public class ServidorRelay
         var endpoint = tcpClient.Client.RemoteEndPoint?.ToString() ?? "desconhecido";
         Console.WriteLine($"[SERVIDOR] Nova conexão de {endpoint}");
 
-        var stream = new ProtocoloStream(tcpClient.GetStream());
-
         try
         {
+            var networkStream = tcpClient.GetStream();
+            Stream streamFinal = networkStream;
+
+            if (_certificado != null)
+            {
+                try
+                {
+                    streamFinal = await TlsHelper.EnvolverComoServidorAsync(networkStream, _certificado, ct);
+                    Console.WriteLine($"[SERVIDOR] TLS estabelecido com {endpoint}");
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[SERVIDOR] Falha TLS com {endpoint}: {ex.Message}");
+                    tcpClient.Dispose();
+                    return;
+                }
+            }
+
+            var stream = new ProtocoloStream(streamFinal);
             var mensagem = await stream.ReceberAsync(ct);
             if (mensagem == null)
             {

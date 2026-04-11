@@ -1,4 +1,5 @@
-﻿using AcessoRemoto.Comum;
+﻿using System.Security.Cryptography.X509Certificates;
+using AcessoRemoto.Comum;
 using AcessoRemoto.Servidor;
 
 try { Console.Title = "Acesso Remoto - Servidor Relay"; } catch { }
@@ -12,6 +13,21 @@ var porta = Configuracao.PortaPadrao;
 if (args.Length > 0 && int.TryParse(args[0], out var portaArg))
     porta = portaArg;
 
+// Carregar ou gerar certificado TLS
+var certPath = args.Length > 1 ? args[1] : "cert.pfx";
+X509Certificate2 certificado;
+try
+{
+    certificado = TlsHelper.GerarOuCarregarCertificado(certPath);
+    Console.WriteLine($"[SERVIDOR] Certificado TLS: {certPath}");
+    Console.WriteLine($"[SERVIDOR] Thumbprint: {certificado.GetCertHashString()}");
+}
+catch (Exception ex)
+{
+    Console.WriteLine($"[SERVIDOR] Erro ao carregar certificado: {ex.Message}");
+    return;
+}
+
 var cts = new CancellationTokenSource();
 
 Console.CancelKeyPress += (_, e) =>
@@ -21,7 +37,7 @@ Console.CancelKeyPress += (_, e) =>
     Console.WriteLine("\n[SERVIDOR] Encerrando...");
 };
 
-var servidor = new ServidorRelay(porta);
+var servidor = new ServidorRelay(porta, certificado);
 
 try
 {
