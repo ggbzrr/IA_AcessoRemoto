@@ -1,10 +1,13 @@
+using System.Drawing;
 using AcessoRemoto.Comum;
+using AcessoRemoto.App.Video;
 
 namespace AcessoRemoto.App.Services;
 
 public class ServicoVisualizacao
 {
     private readonly ServicoConexao _conexao;
+    private readonly DecoderH264 _decoder = new();
     private int _frameCount;
     private DateTime _ultimoFps = DateTime.UtcNow;
     private DateTime _ultimoMouseMove = DateTime.MinValue;
@@ -13,12 +16,14 @@ public class ServicoVisualizacao
     public int TelaRemotaLargura { get; private set; }
     public int TelaRemotaAltura { get; private set; }
 
-    public event Action<byte[]>? OnFrameRecebido;
+    public event Action<Bitmap>? OnFrameRecebido;
     public event Action<int>? OnFpsAtualizado;
     public event Action<int, int>? OnResolucaoAtualizada;
     public event Action? OnClienteDesconectou;
     public event Action? OnSessaoAceita;
     public event Action<string>? OnSessaoRecusada;
+    public event Action<string>? OnLog;
+    private int _segmentosRecebidos;
 
     public ServicoVisualizacao(ServicoConexao conexao)
     {
@@ -52,19 +57,19 @@ public class ServicoVisualizacao
                     OnSessaoRecusada?.Invoke(msg.PayloadTexto);
                     break;
 
-                case TipoMensagem.SolicitarFrame:
-                    var info = msg.PayloadJson<InfoFrame>();
-                    if (info != null)
+                case TipoMensagem.NegociarVideo:
+                    var caps = msg.PayloadJson<CapacidadesVideo>();
+                    if (caps != null)
                     {
-                        TelaRemotaLargura = info.LarguraOriginal;
-                        TelaRemotaAltura = info.AlturaOriginal;
-                        OnResolucaoAtualizada?.Invoke(info.LarguraOriginal, info.AlturaOriginal);
+                        TelaRemotaLargura = caps.LarguraMax;
+                        TelaRemotaAltura = caps.AlturaMax;
+                        OnResolucaoAtualizada?.Invoke(caps.LarguraMax, caps.AlturaMax);
+                        OnLog?.Invoke($"Negociado video {caps.LarguraMax}x{caps.AlturaMax}@{caps.FpsMax} ate {caps.BitrateMaxKbps}kbps");
                     }
                     break;
 
-                case TipoMensagem.FrameTela:
-                    OnFrameRecebido?.Invoke(msg.Payload);
-                    ContarFps();
+                case TipoMensagem.FrameVideo:
+                    TratarFrameVideo(msg.Payload);
                     break;
 
                 case TipoMensagem.Desconectar:
@@ -76,6 +81,27 @@ public class ServicoVisualizacao
         catch (Exception ex)
         {
             System.Diagnostics.Debug.WriteLine($"ServicoVisualizacao.TratarMensagem erro: {ex.Message}");
+        }
+    }
+
+    private void TratarFrameVideo(byte[] segmento)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var bitmaps = _decoder.Decodificar(segmento);
+        sw.Stop();
+        _segmentosRecebidos++;
+        if (_segmentosRecebidos % 4 == 0)
+            OnLog?.Invoke($"Seg #{_segmentosRecebidos} {segmento.Length / 1024}KB -> {bitmaps.Count} frames ({sw.ElapsedMilliseconds}ms)");
+        if (_decoder.Largura > 0 && (_decoder.Largura != TelaRemotaLargura || _decoder.Altura != TelaRemotaAltura))
+        {
+            TelaRemotaLargura = _decoder.Largura;
+            TelaRemotaAltura = _decoder.Altura;
+            OnResolucaoAtualizada?.Invoke(TelaRemotaLargura, TelaRemotaAltura);
+        }
+        foreach (var bmp in bitmaps)
+        {
+            OnFrameRecebido?.Invoke(bmp);
+            ContarFps();
         }
     }
 

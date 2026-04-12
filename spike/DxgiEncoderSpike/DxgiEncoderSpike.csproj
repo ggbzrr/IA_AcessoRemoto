@@ -13,4 +13,12 @@
     <PackageReference Include="Vortice.Direct3D11" Version="3.6.2" />
     <PackageReference Include="Vortice.MediaFoundation" Version="3.6.2" />
   </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\..\src\AcessoRemoto.App\Video\ConversorNv12.cs" Link="Video\ConversorNv12.cs" />
+    <Compile Include="..\..\src\AcessoRemoto.App\Video\EncoderH264.cs" Link="Video\EncoderH264.cs" />
+    <Compile Include="..\..\src\AcessoRemoto.App\Video\DecoderH264.cs" Link="Video\DecoderH264.cs" />
+  </ItemGroup>
+  <PropertyGroup>
+    <UseWindowsForms>true</UseWindowsForms>
+  </PropertyGroup>
 </Project>

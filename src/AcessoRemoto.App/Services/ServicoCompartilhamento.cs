@@ -1,4 +1,5 @@
 using AcessoRemoto.Comum;
+using AcessoRemoto.App.Video;
 using AcessoRemoto.App.Win32;
 
 namespace AcessoRemoto.App.Services;
@@ -15,6 +16,7 @@ public class ServicoCompartilhamento
     public event Action? OnSuporteConectou;
     public event Action? OnSuporteDesconectou;
     public event Func<Task<bool>>? OnSolicitacaoConexao;
+    public event Action<string>? OnLog;
 
     public ServicoCompartilhamento(ServicoConexao conexao)
     {
@@ -76,63 +78,103 @@ public class ServicoCompartilhamento
         }
     }
 
-    public Task EnviarFramesAsync(CancellationToken ct,
-        int qualidade = Configuracao.QualidadeJpegPadrao,
-        int intervaloMs = Configuracao.IntervaloCapturaMs)
+    // Fase 3.5 — loop de captura + encode + envio H.264 segmentado.
+    // Cada segmento = ~15 frames mp4 fragmentado decodificavel standalone.
+    public async Task EnviarVideoAsync(CancellationToken ct, int bitrateMaxKbps = 2000)
     {
-        var config = new ConfiguracaoCaptura();
-        config.AtualizarDoUI(alvo: qualidade, intervalo: intervaloMs);
-        return EnviarFramesAsync(ct, config);
-    }
+        const int fps = 30;
+        const int framesPorSegmento = 15; // ~500ms
+        int alvoMsPorFrame = 1000 / fps;
 
-    public async Task EnviarFramesAsync(CancellationToken ct, ConfiguracaoCaptura config)
-    {
-        CapturaTela.ResetarHash();
+        using var captura = new CapturaDxgi();
+        int w = captura.Largura, h = captura.Altura;
+        OnLog?.Invoke($"Captura: {captura.ModoCaptura} {w}x{h}");
+        if (w <= 0 || h <= 0) { OnLog?.Invoke("Captura falhou: dimensoes invalidas"); return; }
+
+        // Encoder precisa de dimensoes pares para NV12.
+        if ((w & 1) != 0) w--;
+        if ((h & 1) != 0) h--;
+
+        // Envia negociacao/info inicial.
+        var caps = new CapacidadesVideo
+        {
+            LarguraMax = w,
+            AlturaMax = h,
+            FpsMax = fps,
+            BitrateMaxKbps = bitrateMaxKbps
+        };
+        await _conexao.EnviarAsync(Mensagem.DeJson(TipoMensagem.NegociarVideo, caps), ct);
+
+        using var encoder = new EncoderH264(w, h, fps, bitrateMaxKbps);
+        OnLog?.Invoke($"Encoder H.264 {w}x{h}@{fps} {bitrateMaxKbps}kbps");
+
         var sw = new System.Diagnostics.Stopwatch();
-
+        var swSeg = new System.Diagnostics.Stopwatch();
+        swSeg.Start();
+        int numeroSegmento = 0;
+        long totalBytesEnviados = 0;
         while (!ct.IsCancellationRequested && _suporteConectado)
         {
             try
             {
-                int qAtual   = config.QualidadeAtual;
-                double esc   = config.Escala;
-                int iv       = config.IntervaloMs;
-                bool usarDelta = config.DeltaHabilitado;
-
                 sw.Restart();
-                var resultado = CapturaTela.CapturarTelaJpegConfig(qAtual, esc, usarDelta);
-
-                if (resultado == null)
+                var bgra = captura.CapturarBgra(100);
+                if (bgra == null)
                 {
-                    await Task.Delay(iv, ct);
+                    await Task.Delay(alvoMsPorFrame, ct);
                     continue;
                 }
 
-                var (dados, largura, altura) = resultado.Value;
+                // Se captura retornou com dimensoes diferentes (GDI fallback em tela com borda impar),
+                // ajusta para tamanho par copiando prefixo linha a linha.
+                if (captura.Largura != w || captura.Altura != h)
+                    bgra = AjustarParaTamanhoPar(bgra, captura.Largura, captura.Altura, w, h);
 
-                var info = new InfoFrame
+                encoder.EscreverFrameBgra(bgra);
+
+                if (encoder.FramesNoSegmento >= framesPorSegmento)
                 {
-                    LarguraOriginal = largura,
-                    AlturaOriginal = altura,
-                    Qualidade = qAtual
-                };
-                await _conexao.EnviarAsync(Mensagem.DeJson(TipoMensagem.SolicitarFrame, info), ct);
-                await _conexao.EnviarAsync(Mensagem.DeBytes(TipoMensagem.FrameTela, dados), ct);
+                    var segmento = encoder.FinalizarSegmento();
+                    if (segmento != null && segmento.Length > 0)
+                    {
+                        numeroSegmento++;
+                        totalBytesEnviados += segmento.Length;
+                        await _conexao.EnviarAsync(Mensagem.DeBytes(TipoMensagem.FrameVideo, segmento), ct);
+                        if (numeroSegmento % 4 == 0)
+                        {
+                            double secs = swSeg.Elapsed.TotalSeconds;
+                            int kbps = secs > 0 ? (int)(totalBytesEnviados * 8 / 1000 / secs) : 0;
+                            OnLog?.Invoke($"Seg #{numeroSegmento} {segmento.Length / 1024}KB ~{kbps}kbps");
+                        }
+                    }
+                }
 
                 sw.Stop();
-
-                if (sw.ElapsedMilliseconds > iv)
-                    config.AjustarQualidadeAuto(-5);
-                else if (sw.ElapsedMilliseconds < iv / 2)
-                    config.AjustarQualidadeAuto(+2);
-
-                var espera = Math.Max(0, iv - (int)sw.ElapsedMilliseconds);
-                if (espera > 0)
-                    await Task.Delay(espera, ct);
+                int wait = alvoMsPorFrame - (int)sw.ElapsedMilliseconds;
+                if (wait > 0) await Task.Delay(wait, ct);
             }
             catch (OperationCanceledException) { break; }
-            catch (Exception) { await Task.Delay(1000, ct); }
+            catch (Exception ex)
+            {
+                OnLog?.Invoke($"EnviarVideo erro: {ex.Message}");
+                await Task.Delay(500, ct);
+            }
         }
+
+        // Finaliza segmento residual.
+        try { encoder.FinalizarSegmento(); } catch { }
+    }
+
+    private static byte[] AjustarParaTamanhoPar(byte[] src, int srcW, int srcH, int dstW, int dstH)
+    {
+        var dst = new byte[dstW * dstH * 4];
+        int srcRow = srcW * 4;
+        int dstRow = dstW * 4;
+        int copyRow = Math.Min(srcRow, dstRow);
+        int copyH = Math.Min(srcH, dstH);
+        for (int y = 0; y < copyH; y++)
+            Buffer.BlockCopy(src, y * srcRow, dst, y * dstRow, copyRow);
+        return dst;
     }
 
     private void TratarEventoMouse(Mensagem mensagem)

@@ -16,9 +16,11 @@ public enum TipoMensagem : byte
     Desconectar = 8,
     Heartbeat = 9,
 
-    // Dados de tela
-    FrameTela = 20,
-    SolicitarFrame = 21,
+    // Dados de tela (H.264 via Media Foundation — Fase 3.5)
+    FrameVideo = 20,
+    SolicitarKeyframe = 21,
+    AckFrame = 22,
+    NegociarVideo = 23,
 
     // Controle remoto
     EventoMouse = 30,

@@ -200,26 +200,19 @@ public class FormTelaRemota : Form
             new DadosMouse { X = pos.Value.x, Y = pos.Value.y, Evento = evento });
     }
 
-    private void ExibirFrame(byte[] dadosJpeg)
+    private void ExibirFrame(Bitmap novaImagem)
     {
+        if (IsDisposed) { novaImagem.Dispose(); return; }
         try
         {
-            var ms = new MemoryStream(dadosJpeg);
-            var novaImagem = Image.FromStream(ms);
-
-            if (IsDisposed) return;
-            try
+            Invoke(() =>
             {
-                Invoke(() =>
-                {
-                    var antiga = _picTela.Image;
-                    _picTela.Image = novaImagem;
-                    antiga?.Dispose();
-                });
-            }
-            catch (ObjectDisposedException) { }
+                var antiga = _picTela.Image;
+                _picTela.Image = novaImagem;
+                antiga?.Dispose();
+            });
         }
-        catch { }
+        catch (ObjectDisposedException) { novaImagem.Dispose(); }
     }
 
     private void FormTelaRemota_FormClosing(object? sender, FormClosingEventArgs e)

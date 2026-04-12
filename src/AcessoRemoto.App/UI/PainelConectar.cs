@@ -138,6 +138,8 @@ public class PainelConectar : UserControl
 
             _conexao = new ServicoConexao();
             _visualizacao = new ServicoVisualizacao(_conexao);
+            _visualizacao.OnLog += msg => Console.WriteLine($"[Visualizacao {DateTime.Now:HH:mm:ss}] {msg}");
+            _conexao.OnLog += msg => Console.WriteLine($"[Conexao {DateTime.Now:HH:mm:ss}] {msg}");
 
             // Bug #1: open form via event, not inline
             _visualizacao.OnSessaoAceita += () =>
