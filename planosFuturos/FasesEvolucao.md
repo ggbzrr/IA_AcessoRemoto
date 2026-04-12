@@ -1423,6 +1423,253 @@ private Label _lblFpsAlvo;
 
 ---
 
+## FASE 3.5: Codec Nativo (DXGI Desktop Duplication + H.264 via Media Foundation)
+
+**Objetivo**: substituir o pipeline JPEG-por-frame da Fase 3 por um pipeline de video real (mesmo tipo usado por TeamViewer/AnyDesk), eliminando a necessidade de sliders manuais de qualidade. Ganhos esperados: **10-50x menos banda**, CPU bem menor (GPU encoda), latencia menor, zero configuracao pelo usuario final.
+
+Esta fase e **opcional mas recomendada** antes de seguir para as fases cosmeticas (Chat, Clipboard, etc). Complexidade ~10x maior que a Fase 3 atual.
+
+### 3.5.1 Captura via DXGI Desktop Duplication
+
+Substituir `BitBlt` em `src/AcessoRemoto.App/Win32/CapturaTela.cs` pela API **IDXGIOutputDuplication** (Windows 8+). Ganhos automaticos:
+
+- **Dirty rects**: o Windows informa exatamente quais retangulos mudaram desde o frame anterior. Nao precisamos do hash amostrado que foi feito na Fase 3.
+- **Move rects**: deteccao de scroll/janelas arrastadas (o SO da o offset, copia no encoder em vez de recodificar).
+- **Captura em GPU**: a textura ja esta em VRAM como `ID3D11Texture2D`, pronta para alimentar o encoder.
+- **Cursor de hardware separado**: o cursor vem como metadado, permitindo sobrepor do lado Suporte sem recodificar.
+
+Dependencia: **Vortice.Windows** (successor mantido do SharpDX). Adicionar via NuGet:
+
+```xml
+<PackageReference Include="Vortice.DXGI" Version="3.*" />
+<PackageReference Include="Vortice.Direct3D11" Version="3.*" />
+<PackageReference Include="Vortice.MediaFoundation" Version="3.*" />
+```
+
+Novo arquivo `src/AcessoRemoto.App/Video/CapturaDxgi.cs`:
+
+```csharp
+public sealed class CapturaDxgi : IDisposable
+{
+    private ID3D11Device _device = null!;
+    private ID3D11DeviceContext _context = null!;
+    private IDXGIOutputDuplication _duplication = null!;
+
+    public void Inicializar()
+    {
+        // D3D11CreateDevice > EnumAdapters > output.DuplicateOutput
+    }
+
+    /// <summary>Retorna a textura + dirty rects + move rects do proximo frame.</summary>
+    public FrameCapturado? CapturarProximoFrame(int timeoutMs = 100) { /* AcquireNextFrame */ }
+
+    public void Dispose() { /* liberar COM */ }
+}
+
+public class FrameCapturado
+{
+    public ID3D11Texture2D Textura { get; init; } = null!;
+    public RawRect[] DirtyRects { get; init; } = Array.Empty<RawRect>();
+    public (RawRect origem, RawPoint destino)[] MoveRects { get; init; } = Array.Empty<(RawRect, RawPoint)>();
+    public long Timestamp { get; init; }
+}
+```
+
+Fallback: se `AcquireNextFrame` retornar `DXGI_ERROR_ACCESS_LOST` ou GPU indisponivel, cair para o `BitBlt` existente da Fase 3 (degrada gracioso).
+
+### 3.5.2 Encoder H.264 via Media Foundation
+
+Novo arquivo `src/AcessoRemoto.App/Video/EncoderH264.cs`. Usa **SinkWriter** da Media Foundation — API nativa Windows, sem dependencia externa alem do Vortice como wrapper COM.
+
+```csharp
+public sealed class EncoderH264 : IDisposable
+{
+    private IMFSinkWriter _writer = null!;
+    private int _streamIndex;
+    private long _ptsAtual;
+
+    public event Action<byte[], bool>? OnNalUnit; // bytes, ehKeyframe
+
+    public void Inicializar(int largura, int altura, int fps, int bitrateKbps)
+    {
+        // MFCreateSinkWriterFromURL(null, ...) + custom IMFByteStream em memoria
+        // Output: MFVideoFormat_H264, profile Baseline, GOP = fps (1s), 0 B-frames
+        // Input: MFVideoFormat_NV12 (DXGI -> NV12 via VideoProcessor)
+    }
+
+    public void EncodarTextura(ID3D11Texture2D textura, long tsMicros) { /* WriteSample */ }
+
+    public void ForcarKeyframe() { /* SetInputProperty CODECAPI_AVEncVideoForceKeyFrame */ }
+
+    public void AjustarBitrate(int novoBitrateKbps) { /* SetInputProperty CODECAPI_AVEncCommonMeanBitRate */ }
+
+    public void Dispose() { /* Finalize + Release */ }
+}
+```
+
+Configuracao:
+- **Perfil**: `H264Profile.Baseline` — compatibilidade maxima, sem B-frames.
+- **GOP**: igual ao FPS (keyframe por segundo) — balanco entre banda e capacidade de resync.
+- **Bitrate inicial**: 1 Mbps. Ajustado em tempo real pelo controle de congestionamento (3.5.5).
+- **Latencia**: `CODECAPI_AVLowLatencyMode = true`.
+- **Hardware**: `MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS = true` -> NVENC/QuickSync/VCE automaticamente.
+
+O encoder expoe os **NAL units** via evento `OnNalUnit(byte[] dados, bool ehKeyframe)`. O `ServicoCompartilhamento` pega esses bytes e envia via `TipoMensagem.FrameVideo`.
+
+### 3.5.3 Decoder H.264 no Suporte
+
+Novo arquivo `src/AcessoRemoto.App/Video/DecoderH264.cs`. Usa **MFTransform** (H.264 decoder) com saida em `ID3D11Texture2D`.
+
+```csharp
+public sealed class DecoderH264 : IDisposable
+{
+    private IMFTransform _decoder = null!;
+    public event Action<ID3D11Texture2D>? OnFrameDecodificado;
+
+    public void Inicializar() { /* CoCreateInstance CLSID_MSH264DecoderMFT + DX11 bind */ }
+    public void AlimentarNal(byte[] nalUnits) { /* ProcessInput > ProcessOutput */ }
+    public void Dispose() { }
+}
+```
+
+Renderizacao: trocar o `PictureBox` em `FormTelaRemota` por um controle custom que desenha a textura via **Direct2D/Direct3D**. Elimina o overhead de `PictureBox.Image = Bitmap.FromStream(...)` a cada frame (que hoje e o gargalo de CPU do Suporte).
+
+Opcao simplificada (se Direct2D for muito invasivo): usar `SwapChainPanel` / `D3DImage` em WPF host, ou renderizar para `IntPtr` e usar `Graphics.DrawImageUnscaled`.
+
+### 3.5.4 Protocolo — novos tipos de mensagem
+
+Em [TipoMensagem.cs](src/AcessoRemoto.Comum/TipoMensagem.cs):
+
+```csharp
+public enum TipoMensagem : byte
+{
+    // ... existentes ...
+    FrameVideo = 21,         // payload = NAL units H.264 (delta ou keyframe)
+    SolicitarKeyframe = 22,  // Suporte pede IDR (reconexao, resync apos perda)
+    AckFrame = 23,           // Suporte confirma recebimento (controle de congestionamento)
+    CapacidadesSuporte = 24, // handshake: quais codecs o Suporte suporta
+}
+```
+
+Negociacao no handshake:
+1. Suporte envia `CapacidadesSuporte { h264: true, jpeg: true }` logo apos `ConectarSuporte`.
+2. Cliente responde escolhendo o melhor comum: H.264 se ambos suportam, senao cai para `FrameTela` (JPEG) da Fase 3.
+3. Garantia de compatibilidade retroativa: clientes/suportes antigos continuam funcionando via JPEG.
+
+Em [Modelos.cs](src/AcessoRemoto.Comum/Modelos.cs):
+
+```csharp
+public class CapacidadesSuporte
+{
+    public bool H264 { get; set; }
+    public bool Jpeg { get; set; } = true;
+    public int LarguraMaxima { get; set; }
+    public int AlturaMaxima { get; set; }
+}
+
+public class DadosAckFrame
+{
+    public int NumeroFrame { get; set; }
+    public long EnviadoEm { get; set; }    // epoch micros (Cliente preencheu)
+    public long RecebidoEm { get; set; }   // epoch micros (Suporte preenche)
+}
+```
+
+### 3.5.5 Controle de congestionamento real (bye-bye sliders)
+
+Substituir o auto-ajuste da Fase 3 (que mede `elapsed > intervalo` localmente, um proxy fraco) por um loop baseado em **RTT + perda**, estilo WebRTC/BBR:
+
+- Cliente envia cada `FrameVideo` com `numeroFrame` sequencial e `enviadoEm` (timestamp epoch micros).
+- Suporte responde com `AckFrame` apos renderizar, preenchendo `recebidoEm`.
+- Cliente mantem janela deslizante de 1s com:
+  - **RTT medio** = media de `recebidoEm - enviadoEm`.
+  - **Taxa de perda** = frames sem ack na janela.
+- A cada 500ms, ajusta bitrate do encoder:
+
+```csharp
+if (rttMs > 150 || perda > 0.02)
+    bitrateKbps = Math.Max(200, (int)(bitrateKbps * 0.85));
+else if (rttMs < 80 && perda == 0)
+    bitrateKbps = Math.Min(tetoKbps, (int)(bitrateKbps * 1.05));
+encoder.AjustarBitrate(bitrateKbps);
+```
+
+- Em caso de perda detectada (ack faltando apos 500ms), Suporte envia `SolicitarKeyframe` e Cliente chama `encoder.ForcarKeyframe()`.
+- `tetoKbps` default = 5 Mbps (usuario pode mudar em um unico campo "Qualidade maxima" nas configuracoes, se quiser).
+
+Como isso elimina os sliders da Fase 3: o sistema converge sozinho em ~1 segundo para a melhor qualidade que a rede aguenta. Os tres sliders (qualidade/FPS/escala) podem ser **escondidos atras de um "Modo Avancado"** ou removidos de vez.
+
+### 3.5.6 Loop de envio reescrito em `ServicoCompartilhamento`
+
+```csharp
+public async Task EnviarVideoAsync(CancellationToken ct, CapacidadesSuporte caps)
+{
+    using var captura = new CapturaDxgi();
+    captura.Inicializar();
+    using var encoder = new EncoderH264();
+    encoder.Inicializar(largura, altura, fps: 30, bitrateKbps: 1000);
+
+    int numeroFrame = 0;
+    encoder.OnNalUnit += async (dados, ehKeyframe) =>
+    {
+        var cabecalho = new CabecalhoFrameVideo
+        {
+            Numero = numeroFrame++,
+            EnviadoEm = AgoraMicros(),
+            EhKeyframe = ehKeyframe
+        };
+        await _conexao.EnviarAsync(Mensagem.DeJson(TipoMensagem.FrameVideo, cabecalho), ct);
+        await _conexao.EnviarAsync(Mensagem.DeBytes(TipoMensagem.FrameVideo, dados), ct);
+    };
+
+    while (!ct.IsCancellationRequested && _suporteConectado)
+    {
+        var frame = captura.CapturarProximoFrame(timeoutMs: 100);
+        if (frame == null) continue; // nada mudou
+        encoder.EncodarTextura(frame.Textura, frame.Timestamp);
+    }
+}
+```
+
+Note: o `while` nao dorme — o DXGI bloqueia em `AcquireNextFrame` ate ter mudanca, o que e **o comportamento ideal** (zero CPU em tela estatica, reage instantaneamente quando algo muda).
+
+### 3.5.7 Arquivos afetados (resumo)
+
+| Arquivo | Mudanca |
+|---|---|
+| `src/AcessoRemoto.App/AcessoRemoto.App.csproj` | NuGet Vortice.* |
+| `src/AcessoRemoto.App/Video/CapturaDxgi.cs` | **novo** |
+| `src/AcessoRemoto.App/Video/EncoderH264.cs` | **novo** |
+| `src/AcessoRemoto.App/Video/DecoderH264.cs` | **novo** |
+| `src/AcessoRemoto.App/Video/RenderizadorD2D.cs` | **novo** (ou solucao alternativa) |
+| `src/AcessoRemoto.App/Services/ServicoCompartilhamento.cs` | novo `EnviarVideoAsync` + negociacao |
+| `src/AcessoRemoto.App/Services/ServicoVisualizacao.cs` | receber NAL, alimentar decoder, enviar AckFrame |
+| `src/AcessoRemoto.App/UI/FormTelaRemota.cs` | render via Direct2D |
+| `src/AcessoRemoto.App/UI/PainelCompartilhar.cs` | esconder/remover sliders |
+| `src/AcessoRemoto.Comum/TipoMensagem.cs` | 4 novos tipos |
+| `src/AcessoRemoto.Comum/Modelos.cs` | `CapacidadesSuporte`, `DadosAckFrame`, `CabecalhoFrameVideo` |
+
+### 3.5.8 Riscos e contrapontos
+
+- **Complexidade**: 2-3 dias de trabalho contra as ~2h da Fase 3 atual. Exige COM interop cuidadoso e debug de encoder/decoder.
+- **Dependencia**: Vortice.Windows e mantido mas adiciona ~5 MB ao binario publicado.
+- **Compatibilidade**: DXGI Duplication requer Windows 8+ (OK). Hardware encoder nao e universal — GPUs muito antigas caem para encoder software da Media Foundation (CPU maior).
+- **UAC/Protected Content**: DXGI Duplication nao captura janelas com DRM (Netflix fullscreen, etc) — retornam tela preta. Comportamento conhecido e igual ao TeamViewer.
+- **Fallback obrigatorio**: manter o caminho JPEG da Fase 3 como backup para maquinas sem suporte.
+- **Futuro Android (Fases 14/15)**: H.264 e perfeito — MediaCodec decoda nativo na JVM e codifica via `MediaProjection + MediaCodec`. Protocolo ja fica pronto.
+
+### 3.5.9 Verificacao Fase 3.5
+
+- **Tela estatica 30s**: trafego proximo de zero (so keyframes a cada 1s, ~20 KB cada).
+- **Video YouTube fullscreen**: ~1-2 Mbps com qualidade visivelmente superior ao JPEG Q40.
+- **Latencia mouse**: tempo entre clicar no Suporte e ver o efeito no Cliente < 100ms em LAN, < 200ms em WAN boa.
+- **CPU Cliente**: < 10% com tela dinamica (vs ~25% hoje com JPEG via BitBlt).
+- **Banda vs Fase 3**: reducao >=80% no cenario (b) "janela sendo arrastada" e >=50% no cenario (c) "video fullscreen".
+- **Fallback**: desligar GPU encoder hardware (via regedit) e confirmar que encoder software ainda funciona, com CPU maior.
+- **Compatibilidade retroativa**: rodar Cliente novo (H.264) contra Suporte antigo (so JPEG) e confirmar que negociacao cai para JPEG sem erro.
+
+---
+
 ## FASE 4: Chat Integrado
 
 ### 4.1 Adicionar `DadosChat` em `Modelos.cs`

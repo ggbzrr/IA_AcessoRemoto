@@ -9,6 +9,7 @@ public class PainelCompartilhar : UserControl
     private ServicoCompartilhamento? _compartilhamento;
     private CancellationTokenSource? _cts;
     private bool _sessaoAtiva;
+    private readonly ConfiguracaoCaptura _config = new();
 
     private Button _btnGerar = null!;
     private Button _btnEncerrar = null!;
@@ -16,6 +17,12 @@ public class PainelCompartilhar : UserControl
     private Label _lblStatus = null!;
     private Panel _panelIndicador = null!;
     private TextBox _txtLog = null!;
+    private TrackBar _trkQualidade = null!;
+    private TrackBar _trkFps = null!;
+    private TrackBar _trkEscala = null!;
+    private Label _lblQualidade = null!;
+    private Label _lblFps = null!;
+    private Label _lblEscala = null!;
 
     public Func<(string servidor, int porta)>? ObterConfigServidor;
 
@@ -26,7 +33,7 @@ public class PainelCompartilhar : UserControl
 
     private void InitUI()
     {
-        Size = new Size(320, 380);
+        Size = new Size(320, 560);
         BackColor = Color.FromArgb(30, 30, 46);
 
         var lblTitulo = new Label
@@ -121,12 +128,52 @@ public class PainelCompartilhar : UserControl
         _btnEncerrar.FlatAppearance.BorderSize = 0;
         _btnEncerrar.Click += BtnEncerrar_Click;
 
+        var grpConfig = new GroupBox
+        {
+            Text = "Qualidade",
+            ForeColor = Color.FromArgb(166, 173, 200),
+            Font = new Font("Segoe UI", 8.5F),
+            Location = new Point(10, 235),
+            Size = new Size(300, 170)
+        };
+
+        _lblQualidade = NovoLabelConfig("Qualidade JPEG: 40", 15);
+        _trkQualidade = NovoTrackBar(30, 15, 95, 40);
+        _trkQualidade.Scroll += (_, _) =>
+        {
+            _config.AtualizarDoUI(alvo: _trkQualidade.Value);
+            _lblQualidade.Text = $"Qualidade JPEG: {_trkQualidade.Value}";
+        };
+
+        _lblFps = NovoLabelConfig("FPS alvo: 7", 75);
+        _trkFps = NovoTrackBar(90, 1, 30, 7);
+        _trkFps.Scroll += (_, _) =>
+        {
+            _config.AtualizarDoUI(intervalo: 1000 / _trkFps.Value);
+            _lblFps.Text = $"FPS alvo: {_trkFps.Value}";
+        };
+
+        _lblEscala = NovoLabelConfig("Escala: 50%", 135);
+        _trkEscala = NovoTrackBar(150, 25, 100, 50);
+        _trkEscala.Scroll += (_, _) =>
+        {
+            _config.AtualizarDoUI(escala: _trkEscala.Value / 100.0);
+            _lblEscala.Text = $"Escala: {_trkEscala.Value}%";
+        };
+
+        grpConfig.Controls.Add(_lblQualidade);
+        grpConfig.Controls.Add(_trkQualidade);
+        grpConfig.Controls.Add(_lblFps);
+        grpConfig.Controls.Add(_trkFps);
+        grpConfig.Controls.Add(_lblEscala);
+        grpConfig.Controls.Add(_trkEscala);
+
         _txtLog = new TextBox
         {
             Multiline = true,
             ReadOnly = true,
             ScrollBars = ScrollBars.Vertical,
-            Location = new Point(10, 235),
+            Location = new Point(10, 415),
             Size = new Size(300, 135),
             BackColor = Color.FromArgb(24, 24, 37),
             ForeColor = Color.FromArgb(166, 173, 200),
@@ -141,8 +188,29 @@ public class PainelCompartilhar : UserControl
         Controls.Add(_lblStatus);
         Controls.Add(_panelIndicador);
         Controls.Add(_btnEncerrar);
+        Controls.Add(grpConfig);
         Controls.Add(_txtLog);
     }
+
+    private static Label NovoLabelConfig(string texto, int y) => new()
+    {
+        Text = texto,
+        ForeColor = Color.FromArgb(205, 214, 244),
+        Font = new Font("Segoe UI", 8.5F),
+        Location = new Point(8, y),
+        AutoSize = true
+    };
+
+    private static TrackBar NovoTrackBar(int y, int min, int max, int value) => new()
+    {
+        Location = new Point(5, y),
+        Size = new Size(285, 45),
+        Minimum = min,
+        Maximum = max,
+        Value = value,
+        TickFrequency = Math.Max(1, (max - min) / 10),
+        BackColor = Color.FromArgb(30, 30, 46)
+    };
 
     private void Log(string texto)
     {
@@ -191,7 +259,7 @@ public class PainelCompartilhar : UserControl
             {
                 AtualizarStatus("Suporte conectado!", Color.FromArgb(166, 227, 161));
                 Log("Suporte conectado! Compartilhando tela...");
-                _ = Task.Run(() => _compartilhamento.EnviarFramesAsync(_cts!.Token));
+                _ = Task.Run(() => _compartilhamento.EnviarFramesAsync(_cts!.Token, _config));
             };
 
             _compartilhamento.OnSolicitacaoConexao += () =>

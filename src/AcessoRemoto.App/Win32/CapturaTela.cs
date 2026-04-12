@@ -4,7 +4,7 @@ using System.Runtime.InteropServices;
 namespace AcessoRemoto.App.Win32;
 
 /// <summary>
-/// Responsavel por capturar a tela e comprimir como JPEG.
+/// Captura de tela com compressão JPEG, escala configurável e detecção de delta (hash amostrado).
 /// </summary>
 public static class CapturaTela
 {
@@ -23,10 +23,17 @@ public static class CapturaTela
 
     private const int SRCCOPY = 0x00CC0020;
 
+    private static int _hashAnterior;
+
+    /// <summary>Reseta o hash de delta. Chamar no início de cada nova sessão de envio.</summary>
+    public static void ResetarHash() => _hashAnterior = 0;
+
     /// <summary>
-    /// Captura a tela principal e retorna como bytes JPEG.
+    /// Captura a tela principal com qualidade/escala configuráveis.
+    /// Se <paramref name="usarDelta"/> for true, retorna null quando a tela não mudou desde a última chamada.
     /// </summary>
-    public static (byte[] dados, int largura, int altura) CapturarTelaJpeg(int qualidade = 40)
+    public static (byte[] dados, int largura, int altura)? CapturarTelaJpegConfig(
+        int qualidade, double escala, bool usarDelta)
     {
         var bounds = Screen.PrimaryScreen!.Bounds;
 
@@ -35,7 +42,6 @@ public static class CapturaTela
         {
             var desktopWnd = GetDesktopWindow();
             var desktopDC = GetWindowDC(desktopWnd);
-
             try
             {
                 var imgDC = g.GetHdc();
@@ -43,20 +49,36 @@ public static class CapturaTela
                 {
                     BitBlt(imgDC, 0, 0, bounds.Width, bounds.Height, desktopDC, 0, 0, SRCCOPY);
                 }
-                finally
-                {
-                    g.ReleaseHdc(imgDC);
-                }
+                finally { g.ReleaseHdc(imgDC); }
             }
-            finally
-            {
-                ReleaseDC(desktopWnd, desktopDC);
-            }
+            finally { ReleaseDC(desktopWnd, desktopDC); }
         }
 
-        // Redimensionar para reduzir banda
-        int novaLargura = bounds.Width / 2;
-        int novaAltura = bounds.Height / 2;
+        if (usarDelta)
+        {
+            var rect = new Rectangle(0, 0, bitmap.Width, bitmap.Height);
+            var lockBits = bitmap.LockBits(rect, ImageLockMode.ReadOnly, bitmap.PixelFormat);
+            int hash = 17;
+            try
+            {
+                unsafe
+                {
+                    byte* ptr = (byte*)lockBits.Scan0;
+                    int totalBytes = lockBits.Stride * lockBits.Height;
+                    for (int i = 0; i < totalBytes; i += 100)
+                        hash = HashCode.Combine(hash, ptr[i]);
+                }
+            }
+            finally { bitmap.UnlockBits(lockBits); }
+
+            if (hash == _hashAnterior)
+                return null;
+
+            _hashAnterior = hash;
+        }
+
+        int novaLargura = Math.Max(1, (int)(bounds.Width * escala));
+        int novaAltura = Math.Max(1, (int)(bounds.Height * escala));
 
         using var redimensionado = new Bitmap(bitmap, novaLargura, novaAltura);
 
@@ -68,6 +90,10 @@ public static class CapturaTela
 
         return (ms.ToArray(), bounds.Width, bounds.Height);
     }
+
+    /// <summary>Wrapper legado: mantém compatibilidade com chamadores que só passam qualidade.</summary>
+    public static (byte[] dados, int largura, int altura) CapturarTelaJpeg(int qualidade = 40)
+        => CapturarTelaJpegConfig(qualidade, 0.5, false)!.Value;
 
     private static ImageCodecInfo? GetEncoder(ImageFormat format)
     {

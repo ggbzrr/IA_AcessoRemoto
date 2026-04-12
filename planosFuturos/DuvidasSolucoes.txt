@@ -1,10 +1,19 @@
-Fase1.
+Verifiquei esse monitoramento na vm oracle, conforme imagens.
+Verifique o modulo servidor.
+E me fale o que podemos melhorar, para consumir o minimo da VM?
+Verifiquei tbm que é gravado algo em disco lá, me diz o porque, e se tem como melhorar?
+
+1-
+Fase2
 Faz desse plano o seu plano:
 C:\Users\ggbzr\Documents\Projetos\IA_AcessoRemoto\planosFuturos\FasesEvolucao.md
-Bom agora vamos focar na Fase1 do plano, analise o que precisa para iniciar e testar, e me de um novo plano focado na fase1 por favor
-Já elabore os casos de testes referente ao que foi alterado
-
-
+Já foi implementado a fase1!
+Bom agora vamos focar na Fase2 do plano, analise o que precisa para iniciar e testar, e me de um novo plano focado na fase2 por favor
+Já elabore os casos de testes referente ao que será alterado
+2-
+agroa faz de conta que já foi implementado o plano e faz o teste de mesa para todos os casos de testes do plano, e se preciso reparar o plano solucionando possiveis erros, e me de um plano atualizado, por favor
+2.1
+sim add no plano, e faz de conta que já foram aplicados as correçoes nos fontes e faz tipo um teste de mesa desses novos casos, por favor
 
 
 ok O modulo Android também pode permitir o acesso no celular?

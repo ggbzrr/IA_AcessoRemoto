@@ -76,28 +76,59 @@ public class ServicoCompartilhamento
         }
     }
 
-    public async Task EnviarFramesAsync(CancellationToken ct,
+    public Task EnviarFramesAsync(CancellationToken ct,
         int qualidade = Configuracao.QualidadeJpegPadrao,
         int intervaloMs = Configuracao.IntervaloCapturaMs)
     {
+        var config = new ConfiguracaoCaptura();
+        config.AtualizarDoUI(alvo: qualidade, intervalo: intervaloMs);
+        return EnviarFramesAsync(ct, config);
+    }
+
+    public async Task EnviarFramesAsync(CancellationToken ct, ConfiguracaoCaptura config)
+    {
+        CapturaTela.ResetarHash();
+        var sw = new System.Diagnostics.Stopwatch();
+
         while (!ct.IsCancellationRequested && _suporteConectado)
         {
             try
             {
-                var (dados, largura, altura) = CapturaTela.CapturarTelaJpeg(qualidade);
+                int qAtual   = config.QualidadeAtual;
+                double esc   = config.Escala;
+                int iv       = config.IntervaloMs;
+                bool usarDelta = config.DeltaHabilitado;
+
+                sw.Restart();
+                var resultado = CapturaTela.CapturarTelaJpegConfig(qAtual, esc, usarDelta);
+
+                if (resultado == null)
+                {
+                    await Task.Delay(iv, ct);
+                    continue;
+                }
+
+                var (dados, largura, altura) = resultado.Value;
 
                 var info = new InfoFrame
                 {
                     LarguraOriginal = largura,
                     AlturaOriginal = altura,
-                    Qualidade = qualidade
+                    Qualidade = qAtual
                 };
-                await _conexao.EnviarAsync(
-                    Mensagem.DeJson(TipoMensagem.SolicitarFrame, info), ct);
-                await _conexao.EnviarAsync(
-                    Mensagem.DeBytes(TipoMensagem.FrameTela, dados), ct);
+                await _conexao.EnviarAsync(Mensagem.DeJson(TipoMensagem.SolicitarFrame, info), ct);
+                await _conexao.EnviarAsync(Mensagem.DeBytes(TipoMensagem.FrameTela, dados), ct);
 
-                await Task.Delay(intervaloMs, ct);
+                sw.Stop();
+
+                if (sw.ElapsedMilliseconds > iv)
+                    config.AjustarQualidadeAuto(-5);
+                else if (sw.ElapsedMilliseconds < iv / 2)
+                    config.AjustarQualidadeAuto(+2);
+
+                var espera = Math.Max(0, iv - (int)sw.ElapsedMilliseconds);
+                if (espera > 0)
+                    await Task.Delay(espera, ct);
             }
             catch (OperationCanceledException) { break; }
             catch (Exception) { await Task.Delay(1000, ct); }

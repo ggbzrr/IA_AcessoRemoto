@@ -7,6 +7,7 @@ public class ServicoVisualizacao
     private readonly ServicoConexao _conexao;
     private int _frameCount;
     private DateTime _ultimoFps = DateTime.UtcNow;
+    private DateTime _ultimoMouseMove = DateTime.MinValue;
 
     public bool Conectado { get; private set; }
     public int TelaRemotaLargura { get; private set; }
@@ -81,6 +82,15 @@ public class ServicoVisualizacao
     public async Task EnviarEventoMouseAsync(DadosMouse dados)
     {
         if (!Conectado) return;
+
+        if (dados.Evento == "Move")
+        {
+            var agora = DateTime.UtcNow;
+            if ((agora - _ultimoMouseMove).TotalMilliseconds < 16)
+                return;
+            _ultimoMouseMove = agora;
+        }
+
         try
         {
             await _conexao.EnviarAsync(Mensagem.DeJson(TipoMensagem.EventoMouse, dados));

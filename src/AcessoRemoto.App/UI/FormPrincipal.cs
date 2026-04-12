@@ -16,7 +16,7 @@ public class FormPrincipal : Form
     private void InitUI()
     {
         Text = "Acesso Remoto";
-        ClientSize = new Size(700, 520);
+        ClientSize = new Size(700, 680);
         BackColor = Color.FromArgb(30, 30, 46);
         ForeColor = Color.White;
         Font = new Font("Segoe UI", 10F);
@@ -90,7 +90,7 @@ public class FormPrincipal : Form
         var separator = new Panel
         {
             Location = new Point(345, 85),
-            Size = new Size(2, 410),
+            Size = new Size(2, 570),
             BackColor = Color.FromArgb(49, 50, 68)
         };
 
