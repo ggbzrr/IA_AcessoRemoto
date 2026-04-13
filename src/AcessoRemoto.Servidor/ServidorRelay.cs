@@ -43,7 +43,8 @@ public class ServidorRelay
         || t == TipoMensagem.EventoMouse
         || t == TipoMensagem.EventoTeclado
         || t == TipoMensagem.ArquivoChunk
-        || t == TipoMensagem.Heartbeat;
+        || t == TipoMensagem.Heartbeat
+        || t == TipoMensagem.ClipboardTexto;
 
     public ServidorRelay(int porta = Configuracao.PortaPadrao, X509Certificate2? certificado = null)
     {

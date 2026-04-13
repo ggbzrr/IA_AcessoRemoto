@@ -59,6 +59,13 @@ public class DadosChat
     public DateTime HoraUtc { get; set; } = DateTime.UtcNow;
 }
 
+// ===== Clipboard =====
+public class DadosClipboard
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
+    public string Conteudo { get; set; } = "";
+}
+
 // ===== Arquivos =====
 public class DadosArquivoInicio
 {

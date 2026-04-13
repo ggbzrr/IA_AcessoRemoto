@@ -33,6 +33,9 @@ public enum TipoMensagem : byte
     // Chat
     MensagemChat = 40,
 
+    // Área de transferência (sincronizada bidirecionalmente durante a sessão)
+    ClipboardTexto = 41,
+
     // Transferência de arquivos
     ArquivoInicio = 50,
     ArquivoChunk = 51,

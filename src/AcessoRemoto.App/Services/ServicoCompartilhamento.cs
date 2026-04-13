@@ -8,6 +8,7 @@ public class ServicoCompartilhamento
 {
     private readonly ServicoConexao _conexao;
     private readonly ServicoAcessoAutonomo? _autonomo;
+    private ServicoClipboard? _clipboard;
     private bool _suporteConectado;
     private volatile int _indiceMonitorAlvo;
     private volatile bool _trocarMonitor;
@@ -30,8 +31,31 @@ public class ServicoCompartilhamento
         _conexao.OnDesconectado += () =>
         {
             _suporteConectado = false;
+            PararClipboard();
             OnSuporteDesconectou?.Invoke();
         };
+    }
+
+    private void IniciarClipboard()
+    {
+        if (_clipboard != null) return;
+        try
+        {
+            _clipboard = new ServicoClipboard();
+            _clipboard.OnClipboardLocalMudou += async dados =>
+            {
+                try { await _conexao.EnviarAsync(Mensagem.DeJson(TipoMensagem.ClipboardTexto, dados)); }
+                catch { }
+            };
+            _clipboard.OnLog += s => OnLog?.Invoke(s);
+        }
+        catch (Exception ex) { OnLog?.Invoke($"Clipboard init erro: {ex.Message}"); }
+    }
+
+    private void PararClipboard()
+    {
+        try { _clipboard?.Dispose(); } catch { }
+        _clipboard = null;
     }
 
     public async Task RegistrarAsync(CancellationToken ct)
@@ -74,7 +98,13 @@ public class ServicoCompartilhamento
 
                 case TipoMensagem.SessaoAceita:
                     _suporteConectado = true;
+                    IniciarClipboard();
                     OnSuporteConectou?.Invoke();
+                    break;
+
+                case TipoMensagem.ClipboardTexto:
+                    var dadosClip = msg.PayloadJson<DadosClipboard>();
+                    if (dadosClip != null) _clipboard?.AplicarClipboardRemoto(dadosClip);
                     break;
 
                 case TipoMensagem.SelecionarMonitor:
@@ -96,6 +126,7 @@ public class ServicoCompartilhamento
 
                 case TipoMensagem.Desconectar:
                     _suporteConectado = false;
+                    PararClipboard();
                     OnSuporteDesconectou?.Invoke();
                     break;
             }
