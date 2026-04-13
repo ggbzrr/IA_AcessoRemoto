@@ -13,6 +13,7 @@ namespace AcessoRemoto.Servidor;
 public class Sessao
 {
     public string Codigo { get; set; } = "";
+    public string TokenReconexao { get; set; } = Guid.NewGuid().ToString("N");
     public TcpClient? Cliente { get; set; }
     public ProtocoloStream? StreamCliente { get; set; }
     public TcpClient? Suporte { get; set; }
@@ -27,9 +28,22 @@ public class Sessao
 public class ServidorRelay
 {
     private readonly ConcurrentDictionary<string, Sessao> _sessoes = new();
+    private readonly ConcurrentDictionary<string, int> _conexoesPorIp = new();
     private readonly int _porta;
     private readonly X509Certificate2? _certificado;
     private TcpListener? _listener;
+
+    public const int MaxSessoesSimultaneas = 500;
+    public const int MaxConexoesPorIp = 5;
+    public const int RateLimitMsgPorSeg = 120;
+
+    private static bool EhMensagemWhitelist(TipoMensagem t) =>
+        t == TipoMensagem.FrameVideo
+        || t == TipoMensagem.AckFrame
+        || t == TipoMensagem.EventoMouse
+        || t == TipoMensagem.EventoTeclado
+        || t == TipoMensagem.ArquivoChunk
+        || t == TipoMensagem.Heartbeat;
 
     public ServidorRelay(int porta = Configuracao.PortaPadrao, X509Certificate2? certificado = null)
     {
@@ -41,8 +55,6 @@ public class ServidorRelay
     {
         _listener = new TcpListener(IPAddress.Any, _porta);
         _listener.Start();
-        Console.WriteLine($"[SERVIDOR] Relay iniciado na porta {_porta}");
-        Console.WriteLine("[SERVIDOR] Aguardando conexões...");
 
         // Limpar sessões expiradas periodicamente
         _ = LimparSessoesExpiradas(ct);
@@ -65,7 +77,16 @@ public class ServidorRelay
     private async Task TratarConexaoAsync(TcpClient tcpClient, CancellationToken ct)
     {
         var endpoint = tcpClient.Client.RemoteEndPoint?.ToString() ?? "desconhecido";
-        Console.WriteLine($"[SERVIDOR] Nova conexão de {endpoint}");
+        var ip = (tcpClient.Client.RemoteEndPoint as IPEndPoint)?.Address?.ToString() ?? "?";
+
+        int atual = _conexoesPorIp.AddOrUpdate(ip, 1, (_, v) => v + 1);
+        if (atual > MaxConexoesPorIp)
+        {
+            Console.WriteLine($"[SERVIDOR] Limite por IP atingido: {ip}");
+            _conexoesPorIp.AddOrUpdate(ip, 0, (_, v) => Math.Max(0, v - 1));
+            tcpClient.Dispose();
+            return;
+        }
 
         try
         {
@@ -77,7 +98,6 @@ public class ServidorRelay
                 try
                 {
                     streamFinal = await TlsHelper.EnvolverComoServidorAsync(networkStream, _certificado, ct);
-                    Console.WriteLine($"[SERVIDOR] TLS estabelecido com {endpoint}");
                 }
                 catch (Exception ex)
                 {
@@ -116,23 +136,37 @@ public class ServidorRelay
             Console.WriteLine($"[SERVIDOR] Erro ao tratar conexão de {endpoint}: {ex.Message}");
             tcpClient.Dispose();
         }
+        finally
+        {
+            _conexoesPorIp.AddOrUpdate(ip, 0, (_, v) => Math.Max(0, v - 1));
+        }
     }
 
     private async Task RegistrarClienteAsync(TcpClient tcpClient, ProtocoloStream stream, CancellationToken ct)
     {
-        var codigo = GerarCodigo();
-        var sessao = new Sessao
+        if (_sessoes.Count >= MaxSessoesSimultaneas)
         {
-            Codigo = codigo,
-            Cliente = tcpClient,
-            StreamCliente = stream
-        };
-
-        _sessoes[codigo] = sessao;
-        Console.WriteLine($"[SERVIDOR] Cliente registrado com código: {codigo}");
+            await stream.EnviarAsync(Mensagem.DeTexto(TipoMensagem.Erro, "Limite de sessões atingido"), ct);
+            tcpClient.Dispose();
+            return;
+        }
+        string codigo;
+        Sessao sessao;
+        do
+        {
+            codigo = GerarCodigo();
+            sessao = new Sessao
+            {
+                Codigo = codigo,
+                Cliente = tcpClient,
+                StreamCliente = stream
+            };
+        }
+        while (!_sessoes.TryAdd(codigo, sessao));
 
         // Enviar código da sessão para o cliente
         await stream.EnviarAsync(Mensagem.DeTexto(TipoMensagem.CodigoSessao, codigo), ct);
+        await stream.EnviarAsync(Mensagem.DeTexto(TipoMensagem.TokenReconexao, sessao.TokenReconexao), ct);
 
         // Manter conexão viva com heartbeat
         _ = ManterConexaoVivaAsync(sessao, isCliente: true, ct);
@@ -140,8 +174,19 @@ public class ServidorRelay
 
     private async Task ConectarSuporteAsync(TcpClient tcpClient, ProtocoloStream stream, Mensagem mensagem, CancellationToken ct)
     {
-        var codigo = mensagem.PayloadTexto.Trim();
-        Console.WriteLine($"[SERVIDOR] Suporte tentando conectar com código: {codigo}");
+        var payload = mensagem.PayloadTexto.Trim();
+        string codigo;
+        string? senhaAutonoma = null;
+        var sep = payload.IndexOf('|');
+        if (sep >= 0)
+        {
+            codigo = payload.Substring(0, sep).Trim();
+            senhaAutonoma = payload.Substring(sep + 1);
+        }
+        else
+        {
+            codigo = payload;
+        }
 
         if (!_sessoes.TryGetValue(codigo, out var sessao) || sessao.Cliente == null)
         {
@@ -160,6 +205,11 @@ public class ServidorRelay
         // Notificar o cliente que suporte quer conectar
         try
         {
+            if (senhaAutonoma != null)
+            {
+                await sessao.StreamCliente!.EnviarAsync(
+                    Mensagem.DeTexto(TipoMensagem.SenhaAutonoma, senhaAutonoma), ct);
+            }
             await sessao.StreamCliente!.EnviarAsync(
                 Mensagem.Simples(TipoMensagem.SolicitacaoConexao), ct);
         }
@@ -183,8 +233,6 @@ public class ServidorRelay
         // Conexão aceita
         sessao.Suporte = tcpClient;
         sessao.StreamSuporte = stream;
-
-        Console.WriteLine($"[SERVIDOR] Sessão {codigo}: suporte conectado!");
 
         await stream.EnviarAsync(Mensagem.Simples(TipoMensagem.SessaoAceita), ct);
         await sessao.StreamCliente!.EnviarAsync(Mensagem.Simples(TipoMensagem.SessaoAceita), ct);
@@ -211,7 +259,22 @@ public class ServidorRelay
         catch { }
         finally
         {
-            Console.WriteLine($"[SERVIDOR] Sessão {sessao.Codigo} encerrada");
+            // Notificar lado sobrevivente com Desconectar antes de fechar
+            try
+            {
+                if (sessao.StreamCliente != null)
+                    await sessao.StreamCliente.EnviarAsync(
+                        Mensagem.Simples(TipoMensagem.Desconectar), CancellationToken.None);
+            }
+            catch { }
+            try
+            {
+                if (sessao.StreamSuporte != null)
+                    await sessao.StreamSuporte.EnviarAsync(
+                        Mensagem.Simples(TipoMensagem.Desconectar), CancellationToken.None);
+            }
+            catch { }
+
             await sessao.Cts.CancelAsync();
             RemoverSessao(sessao.Codigo);
         }
@@ -220,15 +283,29 @@ public class ServidorRelay
     private static async Task RelayUnidirecionalAsync(
         ProtocoloStream origem, ProtocoloStream destino, string direcao, string codigo, CancellationToken ct)
     {
+        var janelaInicio = DateTime.UtcNow;
+        int contadorNaoWhitelist = 0;
         try
         {
             while (!ct.IsCancellationRequested)
             {
                 var mensagem = await origem.ReceberAsync(ct);
                 if (mensagem == null)
-                {
-                    Console.WriteLine($"[SERVIDOR] {direcao} ({codigo}): conexão encerrada");
                     break;
+
+                if (!EhMensagemWhitelist(mensagem.Tipo))
+                {
+                    var agora = DateTime.UtcNow;
+                    if ((agora - janelaInicio).TotalSeconds >= 1)
+                    {
+                        janelaInicio = agora;
+                        contadorNaoWhitelist = 0;
+                    }
+                    if (++contadorNaoWhitelist > RateLimitMsgPorSeg)
+                    {
+                        Console.WriteLine($"[SERVIDOR] Rate limit {direcao} ({codigo}) — encerrando");
+                        break;
+                    }
                 }
 
                 if (mensagem.Tipo == TipoMensagem.Heartbeat)
@@ -264,10 +341,20 @@ public class ServidorRelay
                 if (sessao.Suporte != null)
                     break;
 
-                await stream.EnviarAsync(Mensagem.Simples(TipoMensagem.Heartbeat), linkedCts.Token);
+                try
+                {
+                    await stream.EnviarAsync(Mensagem.Simples(TipoMensagem.Heartbeat), linkedCts.Token);
+                }
+                catch
+                {
+                    // Cliente caiu antes do suporte chegar — remover sessão fantasma imediatamente
+                    RemoverSessao(sessao.Codigo);
+                    break;
+                }
             }
         }
-        catch { }
+        catch (OperationCanceledException) { }
+        catch { /* erro inesperado no heartbeat — não confundir com cancelamento */ }
     }
 
     private static string GerarCodigo()
@@ -300,10 +387,7 @@ public class ServidorRelay
                 .ToList();
 
             foreach (var codigo in expiradas)
-            {
-                Console.WriteLine($"[SERVIDOR] Sessão {codigo} expirada, removendo...");
                 RemoverSessao(codigo);
-            }
         }
     }
 }

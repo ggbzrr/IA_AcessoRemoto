@@ -1,5 +1,6 @@
 using System.Net.Sockets;
 using System.Security.Authentication;
+using System.Threading.Channels;
 using AcessoRemoto.Comum;
 
 namespace AcessoRemoto.App.Services;
@@ -10,8 +11,15 @@ public class ServicoConexao : IDisposable
     private ProtocoloStream? _protocolo;
     private CancellationTokenSource? _cts;
 
+    private Channel<Mensagem>? _filaAlta;
+    private Channel<Mensagem>? _filaBaixa;
+    private Task? _workerEnvio;
+
     public bool Conectado { get; private set; }
     public ProtocoloStream? Protocolo => _protocolo;
+
+    // Token de reconexão recebido do servidor (Parte 2)
+    public string? TokenReconexao { get; internal set; }
 
     public event Action<string>? OnLog;
     public event Action<Mensagem>? OnMensagemRecebida;
@@ -38,13 +46,51 @@ public class ServicoConexao : IDisposable
                 "Verifique o thumbprint em ConfiguracaoTls.cs");
         }
 
+        _filaAlta = Channel.CreateUnbounded<Mensagem>(new UnboundedChannelOptions { SingleReader = true });
+        _filaBaixa = Channel.CreateUnbounded<Mensagem>(new UnboundedChannelOptions { SingleReader = true });
+        _workerEnvio = Task.Run(() => LoopEnvioAsync(_cts.Token));
+
         Conectado = true;
     }
 
-    public async Task EnviarAsync(Mensagem mensagem, CancellationToken? ct = null)
+    // Prioriza vídeo, controle, chat e metadados; ArquivoChunk vai na baixa.
+    private static bool EhBaixaPrioridade(TipoMensagem t) => t == TipoMensagem.ArquivoChunk;
+
+    public Task EnviarAsync(Mensagem mensagem, CancellationToken? ct = null)
     {
-        if (_protocolo == null) return;
-        await _protocolo.EnviarAsync(mensagem, ct ?? _cts?.Token ?? default);
+        if (_filaAlta == null || _filaBaixa == null) return Task.CompletedTask;
+        var fila = EhBaixaPrioridade(mensagem.Tipo) ? _filaBaixa : _filaAlta;
+        fila.Writer.TryWrite(mensagem);
+        return Task.CompletedTask;
+    }
+
+    private async Task LoopEnvioAsync(CancellationToken ct)
+    {
+        var alta = _filaAlta!.Reader;
+        var baixa = _filaBaixa!.Reader;
+        try
+        {
+            while (!ct.IsCancellationRequested && _protocolo != null)
+            {
+                if (alta.TryRead(out var m) || baixa.TryRead(out m))
+                {
+                    try { await _protocolo.EnviarAsync(m, ct); }
+                    catch (Exception ex)
+                    {
+                        OnLog?.Invoke($"Erro envio: {ex.Message}");
+                        break;
+                    }
+                    continue;
+                }
+
+                // Aguarda qualquer fila ter dados.
+                var tAlta = alta.WaitToReadAsync(ct).AsTask();
+                var tBaixa = baixa.WaitToReadAsync(ct).AsTask();
+                await Task.WhenAny(tAlta, tBaixa);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { OnLog?.Invoke($"Worker envio: {ex.Message}"); }
     }
 
     public async Task IniciarRecebimentoAsync(CancellationToken ct)
@@ -62,6 +108,12 @@ public class ServicoConexao : IDisposable
 
                 if (mensagem.Tipo == TipoMensagem.Heartbeat)
                     continue;
+
+                if (mensagem.Tipo == TipoMensagem.TokenReconexao)
+                {
+                    TokenReconexao = mensagem.PayloadTexto;
+                    continue;
+                }
 
                 OnMensagemRecebida?.Invoke(mensagem);
 
@@ -83,6 +135,8 @@ public class ServicoConexao : IDisposable
     public void Desconectar()
     {
         Conectado = false;
+        try { _filaAlta?.Writer.TryComplete(); } catch { }
+        try { _filaBaixa?.Writer.TryComplete(); } catch { }
         _cts?.Cancel();
         try { _protocolo?.Dispose(); } catch { }
         try { _tcpClient?.Dispose(); } catch { }
@@ -90,6 +144,8 @@ public class ServicoConexao : IDisposable
         _protocolo = null;
         _tcpClient = null;
         _cts = null;
+        _filaAlta = null;
+        _filaBaixa = null;
     }
 
     public void Dispose() => Desconectar();

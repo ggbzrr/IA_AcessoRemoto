@@ -15,12 +15,16 @@ public enum TipoMensagem : byte
     RespostaConexao = 7,
     Desconectar = 8,
     Heartbeat = 9,
+    ReconectarCliente = 10,
+    TokenReconexao = 11,
 
     // Dados de tela (H.264 via Media Foundation — Fase 3.5)
     FrameVideo = 20,
     SolicitarKeyframe = 21,
     AckFrame = 22,
     NegociarVideo = 23,
+    InfoMonitores = 24,
+    SelecionarMonitor = 25,
 
     // Controle remoto
     EventoMouse = 30,
@@ -28,6 +32,17 @@ public enum TipoMensagem : byte
 
     // Chat
     MensagemChat = 40,
+
+    // Transferência de arquivos
+    ArquivoInicio = 50,
+    ArquivoChunk = 51,
+    ArquivoFim = 52,
+    ArquivoCancelar = 53,
+    ListarDiretorio = 54,
+    RespostaDiretorio = 55,
+
+    // Acesso autônomo
+    SenhaAutonoma = 60,
 
     // Erros
     Erro = 99

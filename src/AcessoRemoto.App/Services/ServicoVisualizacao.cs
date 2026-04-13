@@ -1,4 +1,5 @@
 using System.Drawing;
+using System.Threading.Channels;
 using AcessoRemoto.Comum;
 using AcessoRemoto.App.Video;
 
@@ -7,10 +8,22 @@ namespace AcessoRemoto.App.Services;
 public class ServicoVisualizacao
 {
     private readonly ServicoConexao _conexao;
-    private readonly DecoderH264 _decoder = new();
+    private DecoderH264 _decoder = new();
     private int _frameCount;
     private DateTime _ultimoFps = DateTime.UtcNow;
     private DateTime _ultimoMouseMove = DateTime.MinValue;
+
+    // Fila de segmentos pendentes de decode. Capacity=2 + DropOldest garante
+    // que se o decoder atrasar preferimos frames novos em vez de acumular lag.
+    private readonly Channel<byte[]> _filaSegmentos = Channel.CreateBounded<byte[]>(
+        new BoundedChannelOptions(2)
+        {
+            FullMode = BoundedChannelFullMode.DropOldest,
+            SingleReader = true,
+            SingleWriter = true,
+        });
+    private Task? _tarefaDecode;
+    private readonly object _lockDecode = new();
 
     public bool Conectado { get; private set; }
     public int TelaRemotaLargura { get; private set; }
@@ -23,6 +36,7 @@ public class ServicoVisualizacao
     public event Action? OnSessaoAceita;
     public event Action<string>? OnSessaoRecusada;
     public event Action<string>? OnLog;
+    public event Action<RespostaMonitores>? OnMonitoresRecebidos;
     private int _segmentosRecebidos;
 
     public ServicoVisualizacao(ServicoConexao conexao)
@@ -36,10 +50,11 @@ public class ServicoVisualizacao
         };
     }
 
-    public async Task ConectarComoSuporteAsync(string codigo, CancellationToken ct)
+    public async Task ConectarComoSuporteAsync(string codigo, CancellationToken ct, string? senhaAutonoma = null)
     {
+        var payload = string.IsNullOrEmpty(senhaAutonoma) ? codigo : $"{codigo}|{senhaAutonoma}";
         await _conexao.EnviarAsync(
-            Mensagem.DeTexto(TipoMensagem.ConectarSuporte, codigo), ct);
+            Mensagem.DeTexto(TipoMensagem.ConectarSuporte, payload), ct);
     }
 
     private void TratarMensagem(Mensagem msg)
@@ -72,6 +87,11 @@ public class ServicoVisualizacao
                     TratarFrameVideo(msg.Payload);
                     break;
 
+                case TipoMensagem.InfoMonitores:
+                    var mons = msg.PayloadJson<RespostaMonitores>();
+                    if (mons != null) OnMonitoresRecebidos?.Invoke(mons);
+                    break;
+
                 case TipoMensagem.Desconectar:
                     Conectado = false;
                     OnClienteDesconectou?.Invoke();
@@ -86,23 +106,74 @@ public class ServicoVisualizacao
 
     private void TratarFrameVideo(byte[] segmento)
     {
+        // Nao decodifica no thread de recepcao - enfileira e retorna imediato.
+        // Se a fila ja tem 2 segmentos pendentes, o mais antigo e descartado
+        // (DropOldest) para nao acumular latencia quando o decode fica lento.
+        GarantirTarefaDecode();
+        _filaSegmentos.Writer.TryWrite(segmento);
+    }
+
+    private void GarantirTarefaDecode()
+    {
+        if (_tarefaDecode != null) return;
+        lock (_lockDecode)
+        {
+            if (_tarefaDecode != null) return;
+            _tarefaDecode = Task.Run(LoopDecodeAsync);
+        }
+    }
+
+    private async Task LoopDecodeAsync()
+    {
+        try
+        {
+            while (await _filaSegmentos.Reader.WaitToReadAsync().ConfigureAwait(false))
+            {
+                while (_filaSegmentos.Reader.TryRead(out var segmento))
+                {
+                    try { ProcessarSegmento(segmento); }
+                    catch (Exception ex)
+                    {
+                        System.Diagnostics.Debug.WriteLine($"LoopDecode erro: {ex.Message}");
+                    }
+                }
+            }
+        }
+        catch { }
+    }
+
+    private void ProcessarSegmento(byte[] segmento)
+    {
         var sw = System.Diagnostics.Stopwatch.StartNew();
         var bitmaps = _decoder.Decodificar(segmento);
         sw.Stop();
         _segmentosRecebidos++;
-        if (_segmentosRecebidos % 4 == 0)
+        if (_segmentosRecebidos % 8 == 0)
             OnLog?.Invoke($"Seg #{_segmentosRecebidos} {segmento.Length / 1024}KB -> {bitmaps.Count} frames ({sw.ElapsedMilliseconds}ms)");
+        bool mudouResolucao = false;
         if (_decoder.Largura > 0 && (_decoder.Largura != TelaRemotaLargura || _decoder.Altura != TelaRemotaAltura))
         {
             TelaRemotaLargura = _decoder.Largura;
             TelaRemotaAltura = _decoder.Altura;
             OnResolucaoAtualizada?.Invoke(TelaRemotaLargura, TelaRemotaAltura);
+            mudouResolucao = true;
         }
         foreach (var bmp in bitmaps)
         {
             OnFrameRecebido?.Invoke(bmp);
             ContarFps();
         }
+        if (mudouResolucao)
+        {
+            try { _decoder.Dispose(); } catch { }
+            _decoder = new DecoderH264();
+        }
+    }
+
+    public async Task SelecionarMonitorAsync(int indice)
+    {
+        await _conexao.EnviarAsync(
+            Mensagem.DeJson(TipoMensagem.SelecionarMonitor, new SolicitacaoMonitor { Indice = indice }));
     }
 
     public async Task EnviarEventoMouseAsync(DadosMouse dados)

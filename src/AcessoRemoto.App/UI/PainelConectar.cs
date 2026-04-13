@@ -9,6 +9,7 @@ public class PainelConectar : UserControl
     private CancellationTokenSource? _cts;
 
     private TextBox _txtCodigo = null!;
+    private TextBox _txtSenhaAutonoma = null!;
     private Button _btnConectar = null!;
     private Label _lblStatus = null!;
     private Panel _panelIndicador = null!;
@@ -93,6 +94,26 @@ public class PainelConectar : UserControl
             Location = new Point(300, 143),
             BackColor = Color.FromArgb(30, 30, 46)
         };
+
+        var lblSenha = new Label
+        {
+            Text = "Senha autônoma (opcional):",
+            Font = new Font("Segoe UI", 8.5F),
+            ForeColor = Color.FromArgb(166, 173, 200),
+            AutoSize = true,
+            Location = new Point(10, 170)
+        };
+        _txtSenhaAutonoma = new TextBox
+        {
+            Location = new Point(10, 190),
+            Size = new Size(300, 26),
+            BackColor = Color.FromArgb(49, 50, 68),
+            ForeColor = Color.White,
+            BorderStyle = BorderStyle.FixedSingle,
+            UseSystemPasswordChar = true
+        };
+        Controls.Add(lblSenha);
+        Controls.Add(_txtSenhaAutonoma);
 
         Controls.Add(lblTitulo);
         Controls.Add(lblSubtitulo);
@@ -186,7 +207,8 @@ public class PainelConectar : UserControl
 
             await _conexao.ConectarAsync(servidor, porta, _cts.Token);
             _ = Task.Run(() => _conexao.IniciarRecebimentoAsync(_cts.Token));
-            await _visualizacao.ConectarComoSuporteAsync(codigo, _cts.Token);
+            await _visualizacao.ConectarComoSuporteAsync(codigo, _cts.Token,
+                string.IsNullOrEmpty(_txtSenhaAutonoma.Text) ? null : _txtSenhaAutonoma.Text);
 
             AtualizarStatus("Aguardando aprovação...", Color.FromArgb(249, 226, 175));
         }

@@ -7,6 +7,9 @@ public class PainelCompartilhar : UserControl
 {
     private ServicoConexao? _conexao;
     private ServicoCompartilhamento? _compartilhamento;
+    private readonly ServicoAcessoAutonomo _autonomo = new();
+    private ServicoChat? _chat;
+    private ServicoTransferenciaArquivos? _transferencia;
     private CancellationTokenSource? _cts;
     private bool _sessaoAtiva;
     private int _bitrateMaxKbps = 2000;
@@ -216,7 +219,7 @@ private void Log(string texto)
             Log($"Conectando a {servidor}:{porta}...");
 
             _conexao = new ServicoConexao();
-            _compartilhamento = new ServicoCompartilhamento(_conexao);
+            _compartilhamento = new ServicoCompartilhamento(_conexao, _autonomo);
 
             _conexao.OnLog += Log;
             _compartilhamento.OnLog += Log;
@@ -235,6 +238,9 @@ private void Log(string texto)
             {
                 AtualizarStatus("Suporte conectado!", Color.FromArgb(166, 227, 161));
                 Log("Suporte conectado! Compartilhando tela...");
+                _chat = new ServicoChat(_conexao!, "Host");
+                _transferencia = new ServicoTransferenciaArquivos(_conexao!);
+                _transferencia.OnLog += Log;
                 _ = Task.Run(() => _compartilhamento!.EnviarVideoAsync(_cts!.Token, _bitrateMaxKbps));
             };
 
@@ -298,6 +304,10 @@ private void Log(string texto)
 
     public void Encerrar()
     {
+        try { _chat?.Dispose(); } catch { }
+        try { _transferencia?.Dispose(); } catch { }
+        _chat = null;
+        _transferencia = null;
         try
         {
             _conexao?.EnviarAsync(Mensagem.Simples(TipoMensagem.Desconectar)).Wait();

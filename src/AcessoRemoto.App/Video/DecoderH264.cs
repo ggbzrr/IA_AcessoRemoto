@@ -1,14 +1,13 @@
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
+using AcessoRemoto.Comum;
 using Vortice.MediaFoundation;
 using static Vortice.MediaFoundation.MediaFactory;
 
 namespace AcessoRemoto.App.Video;
 
-// Decoder H.264 baseado em SourceReader. Recebe bytes mp4 de um segmento completo
-// e extrai todos os frames como Bitmap BGRA pronto para render.
-internal sealed class DecoderH264 : IDisposable
+internal sealed class DecoderH264 : IDecoderVideo
 {
     public int Largura { get; private set; }
     public int Altura { get; private set; }
@@ -113,6 +112,29 @@ internal sealed class DecoderH264 : IDisposable
             reader?.Dispose();
         }
         return resultado;
+    }
+
+    public List<byte[]> DecodificarBytes(byte[] segmento)
+    {
+        var bitmaps = Decodificar(segmento);
+        var lista = new List<byte[]>(bitmaps.Count);
+        foreach (var bmp in bitmaps)
+        {
+            try
+            {
+                var data = bmp.LockBits(new Rectangle(0, 0, bmp.Width, bmp.Height),
+                    ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+                try
+                {
+                    var bytes = new byte[bmp.Width * bmp.Height * 4];
+                    Marshal.Copy(data.Scan0, bytes, 0, bytes.Length);
+                    lista.Add(bytes);
+                }
+                finally { bmp.UnlockBits(data); }
+            }
+            finally { bmp.Dispose(); }
+        }
+        return lista;
     }
 
     public void Dispose() { }

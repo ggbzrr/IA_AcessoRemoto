@@ -41,6 +41,94 @@ public static class Configuracao
     public const int FpsPadrao = 30;
     public const int BitrateSeedKbps = 500;
     public const int BitrateMaxPadraoKbps = 5000;
+
+    // Transferência de arquivos
+    public const int ArquivoTamanhoChunk = 64 * 1024;
+    public const long ArquivoTamanhoMaximo = 5L * 1024 * 1024 * 1024;
+    public const int ArquivoChunksEmVoo = 16;
+
+    // Reconexão
+    public const int ReconexaoGracePeriodoMs = 120_000;
+}
+
+// ===== Chat =====
+public class DadosChat
+{
+    public string Remetente { get; set; } = "";
+    public string Texto { get; set; } = "";
+    public DateTime HoraUtc { get; set; } = DateTime.UtcNow;
+}
+
+// ===== Arquivos =====
+public class DadosArquivoInicio
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
+    public string Nome { get; set; } = "";
+    public long Tamanho { get; set; }
+    public string HashSha256 { get; set; } = "";
+    public int TotalChunks { get; set; }
+}
+
+public class DadosArquivoChunk
+{
+    public string Id { get; set; } = "";
+    public int Indice { get; set; }
+    public byte[] Dados { get; set; } = Array.Empty<byte>();
+}
+
+public class DadosArquivoFim
+{
+    public string Id { get; set; } = "";
+    public bool Sucesso { get; set; }
+    public string? Erro { get; set; }
+}
+
+public class DadosArquivoCancelar
+{
+    public string Id { get; set; } = "";
+}
+
+public class SolicitacaoDiretorio
+{
+    public string Caminho { get; set; } = "";
+}
+
+public class ItemDiretorio
+{
+    public string Nome { get; set; } = "";
+    public long Tamanho { get; set; }
+    public bool EhPasta { get; set; }
+    public DateTime DataModificacaoUtc { get; set; }
+}
+
+public class RespostaDiretorio
+{
+    public string Caminho { get; set; } = "";
+    public List<ItemDiretorio> Itens { get; set; } = new();
+    public string? Erro { get; set; }
+}
+
+// ===== Multi-monitor =====
+public class DadosMonitor
+{
+    public int Indice { get; set; }
+    public string Nome { get; set; } = "";
+    public int Left { get; set; }
+    public int Top { get; set; }
+    public int Largura { get; set; }
+    public int Altura { get; set; }
+    public bool EPrimario { get; set; }
+}
+
+public class RespostaMonitores
+{
+    public List<DadosMonitor> Monitores { get; set; } = new();
+    public int IndiceAtivo { get; set; }
+}
+
+public class SolicitacaoMonitor
+{
+    public int Indice { get; set; }
 }
 
 public class CapacidadesVideo

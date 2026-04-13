@@ -7,17 +7,28 @@ public class FormTelaRemota : Form
 {
     private readonly ServicoConexao _conexao;
     private readonly ServicoVisualizacao _visualizacao;
+    private readonly ServicoChat _chat;
+    private readonly ServicoTransferenciaArquivos _transferencia;
     private PictureBox _picTela = null!;
     private CheckBox _chkControle = null!;
     private Label _lblFps = null!;
     private Label _lblStatus = null!;
+    private SplitContainer _split = null!;
+    private PainelChat _painelChat = null!;
+    private CheckBox _chkChat = null!;
+    private Button _btnArquivos = null!;
+    private FlowLayoutPanel _panelMonitores = null!;
+    private readonly List<RadioButton> _botoesMonitor = new();
 
     public FormTelaRemota(ServicoConexao conexao, ServicoVisualizacao visualizacao)
     {
         _conexao = conexao;
         _visualizacao = visualizacao;
+        _chat = new ServicoChat(_conexao, "Suporte");
+        _transferencia = new ServicoTransferenciaArquivos(_conexao);
         InitUI();
         WireEvents();
+        _painelChat.Vincular(_chat);
         this.FormClosing += FormTelaRemota_FormClosing;
     }
 
@@ -59,8 +70,54 @@ public class FormTelaRemota : Form
             Checked = true
         };
 
+        _chkChat = new CheckBox
+        {
+            Appearance = Appearance.Button,
+            Text = "Chat",
+            AutoSize = false,
+            Size = new Size(60, 28),
+            Location = new Point(310, 6),
+            ForeColor = Color.White,
+            BackColor = Color.FromArgb(60, 60, 90),
+            FlatStyle = FlatStyle.Flat,
+            Font = new Font("Segoe UI", 9F)
+        };
+        _chkChat.CheckedChanged += (_, _) =>
+        {
+            _split.Panel2Collapsed = !_chkChat.Checked;
+        };
+
+        _btnArquivos = new Button
+        {
+            Text = "Arquivos",
+            AutoSize = false,
+            Size = new Size(80, 28),
+            Location = new Point(380, 6),
+            ForeColor = Color.White,
+            BackColor = Color.FromArgb(60, 60, 90),
+            FlatStyle = FlatStyle.Flat,
+            Font = new Font("Segoe UI", 9F)
+        };
+        _btnArquivos.Click += (_, _) =>
+        {
+            var f = new FormFileManager(_transferencia);
+            f.Show(this);
+        };
+
+        _panelMonitores = new FlowLayoutPanel
+        {
+            Location = new Point(470, 6),
+            Size = new Size(500, 32),
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            BackColor = Color.Transparent
+        };
+
         panelToolbar.Controls.Add(lblTitulo);
         panelToolbar.Controls.Add(_chkControle);
+        panelToolbar.Controls.Add(_chkChat);
+        panelToolbar.Controls.Add(_btnArquivos);
+        panelToolbar.Controls.Add(_panelMonitores);
 
         // Status bar
         var panelStatus = new Panel
@@ -101,8 +158,25 @@ public class FormTelaRemota : Form
             Cursor = Cursors.Cross
         };
 
+        _split = new SplitContainer
+        {
+            Dock = DockStyle.Fill,
+            Orientation = Orientation.Vertical,
+            SplitterWidth = 4,
+            BackColor = Color.FromArgb(40, 40, 60)
+        };
+        _split.Panel1.Controls.Add(_picTela);
+
+        _painelChat = new PainelChat { Dock = DockStyle.Fill };
+        _split.Panel2.Controls.Add(_painelChat);
+        _split.Panel2Collapsed = true;
+        _split.HandleCreated += (_, _) =>
+        {
+            try { _split.SplitterDistance = Math.Max(100, _split.Width - 300); } catch { }
+        };
+
         // Order matters for Dock
-        Controls.Add(_picTela);
+        Controls.Add(_split);
         Controls.Add(panelStatus);
         Controls.Add(panelToolbar);
     }
@@ -175,18 +249,58 @@ public class FormTelaRemota : Form
         // Keyboard
         KeyDown += async (s, e) =>
         {
-            if (!_chkControle.Checked) return;
+            if (!_chkControle.Checked || _painelChat.EntradaComFoco) return;
             await _visualizacao.EnviarEventoTecladoAsync(
                 new DadosTeclado { CodigoTecla = (int)e.KeyCode, Pressionada = true });
             e.Handled = true;
         };
         KeyUp += async (s, e) =>
         {
-            if (!_chkControle.Checked) return;
+            if (!_chkControle.Checked || _painelChat.EntradaComFoco) return;
             await _visualizacao.EnviarEventoTecladoAsync(
                 new DadosTeclado { CodigoTecla = (int)e.KeyCode, Pressionada = false });
             e.Handled = true;
         };
+
+        _visualizacao.OnMonitoresRecebidos += OnMonitores;
+    }
+
+    private void OnMonitores(RespostaMonitores resp)
+    {
+        if (IsDisposed) return;
+        try
+        {
+            BeginInvoke(new Action(() =>
+            {
+                _panelMonitores.Controls.Clear();
+                _botoesMonitor.Clear();
+                if (resp.Monitores.Count <= 1) return;
+                foreach (var m in resp.Monitores)
+                {
+                    var rb = new RadioButton
+                    {
+                        Appearance = Appearance.Button,
+                        Text = $"Mon {m.Indice + 1} ({m.Largura}×{m.Altura}){(m.EPrimario ? " ★" : "")}",
+                        AutoSize = false,
+                        Size = new Size(140, 28),
+                        ForeColor = Color.White,
+                        BackColor = Color.FromArgb(60, 60, 90),
+                        FlatStyle = FlatStyle.Flat,
+                        Font = new Font("Segoe UI", 8.5F),
+                        Checked = m.Indice == resp.IndiceAtivo,
+                        Tag = m.Indice
+                    };
+                    rb.Click += async (_, _) =>
+                    {
+                        if (rb.Tag is int idx)
+                            await _visualizacao.SelecionarMonitorAsync(idx);
+                    };
+                    _panelMonitores.Controls.Add(rb);
+                    _botoesMonitor.Add(rb);
+                }
+            }));
+        }
+        catch (ObjectDisposedException) { }
     }
 
     private async Task EnviarMouse(MouseEventArgs e, string evento)
@@ -217,6 +331,9 @@ public class FormTelaRemota : Form
 
     private void FormTelaRemota_FormClosing(object? sender, FormClosingEventArgs e)
     {
+        try { _painelChat.Desvincular(); } catch { }
+        try { _chat.Dispose(); } catch { }
+        try { _transferencia.Dispose(); } catch { }
         try
         {
             _conexao.EnviarAsync(Mensagem.Simples(TipoMensagem.Desconectar)).Wait();

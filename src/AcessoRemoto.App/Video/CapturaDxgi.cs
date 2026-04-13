@@ -1,6 +1,7 @@
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
+using AcessoRemoto.Comum;
 using Vortice.DXGI;
 using Vortice.Direct3D;
 using Vortice.Direct3D11;
@@ -16,6 +17,9 @@ internal sealed class CapturaDxgi : IDisposable
 {
     public int Largura { get; private set; }
     public int Altura { get; private set; }
+    public int Left { get; private set; }
+    public int Top { get; private set; }
+    public int IndiceOutput { get; private set; }
     public string ModoCaptura => _dxgiOk ? "DXGI Desktop Duplication (GPU)" : "GDI CopyFromScreen (CPU fallback)";
 
     private ID3D11Device? _device;
@@ -23,9 +27,12 @@ internal sealed class CapturaDxgi : IDisposable
     private IDXGIOutputDuplication? _duplication;
     private ID3D11Texture2D? _staging;
     private bool _dxgiOk;
+    private readonly int _outputAlvo;
 
-    public CapturaDxgi()
+    public CapturaDxgi(int outputIndex = 0)
     {
+        _outputAlvo = outputIndex;
+        IndiceOutput = outputIndex;
         TentarInicializarDxgi();
         if (!_dxgiOk)
         {
@@ -33,6 +40,8 @@ internal sealed class CapturaDxgi : IDisposable
             var bounds = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
             Largura = bounds.Width;
             Altura = bounds.Height;
+            Left = bounds.Left;
+            Top = bounds.Top;
         }
     }
 
@@ -57,26 +66,32 @@ internal sealed class CapturaDxgi : IDisposable
                 featureLevels, out _device, out _context);
             if (hr.Failure || _device == null) { adapter.Dispose(); factory.Dispose(); return; }
 
-            // Procura um output com DDA valido.
+            // Procura output no indice alvo com DDA valido.
+            int encontrados = 0;
             for (uint i = 0; ; i++)
             {
                 if (adapter.EnumOutputs(i, out var output).Failure || output == null) break;
                 try
                 {
+                    if (encontrados != _outputAlvo) { encontrados++; continue; }
                     var o1 = output.QueryInterface<IDXGIOutput1>();
                     try
                     {
+                        var odesc = o1.Description;
+                        Left = odesc.DesktopCoordinates.Left;
+                        Top = odesc.DesktopCoordinates.Top;
                         _duplication = o1.DuplicateOutput(_device);
                         var desc = _duplication.Description;
                         Largura = (int)desc.ModeDescription.Width;
                         Altura = (int)desc.ModeDescription.Height;
                         CriarStaging();
                         _dxgiOk = true;
+                        encontrados++;
                         break;
                     }
                     finally { o1.Dispose(); }
                 }
-                catch { /* proximo output */ }
+                catch { encontrados++; }
                 finally { output.Dispose(); }
             }
 
@@ -205,6 +220,71 @@ internal sealed class CapturaDxgi : IDisposable
             finally { bmp.UnlockBits(data); }
         }
         catch { return null; }
+    }
+
+    public static List<DadosMonitor> ListarMonitores()
+    {
+        var lista = new List<DadosMonitor>();
+        IDXGIFactory1? factory = null;
+        IDXGIAdapter1? adapter = null;
+        try
+        {
+            DXGI.CreateDXGIFactory1<IDXGIFactory1>(out factory).CheckError();
+            if (factory is IDXGIFactory6 factory6)
+                factory6.EnumAdapterByGpuPreference(0u, GpuPreference.Unspecified, out adapter);
+            if (adapter == null)
+                factory.EnumAdapters1(0u, out adapter);
+            if (adapter == null) return FallbackMonitoresGdi();
+
+            for (uint i = 0; ; i++)
+            {
+                if (adapter.EnumOutputs(i, out var output).Failure || output == null) break;
+                try
+                {
+                    var d = output.Description;
+                    lista.Add(new DadosMonitor
+                    {
+                        Indice = (int)i,
+                        Nome = d.DeviceName ?? $"Monitor {i + 1}",
+                        Left = d.DesktopCoordinates.Left,
+                        Top = d.DesktopCoordinates.Top,
+                        Largura = d.DesktopCoordinates.Right - d.DesktopCoordinates.Left,
+                        Altura = d.DesktopCoordinates.Bottom - d.DesktopCoordinates.Top,
+                        EPrimario = i == 0
+                    });
+                }
+                catch { }
+                finally { output.Dispose(); }
+            }
+        }
+        catch { }
+        finally
+        {
+            try { adapter?.Dispose(); } catch { }
+            try { factory?.Dispose(); } catch { }
+        }
+        return lista.Count == 0 ? FallbackMonitoresGdi() : lista;
+    }
+
+    private static List<DadosMonitor> FallbackMonitoresGdi()
+    {
+        var lista = new List<DadosMonitor>();
+        int i = 0;
+        foreach (var s in Screen.AllScreens)
+        {
+            lista.Add(new DadosMonitor
+            {
+                Indice = i,
+                Nome = s.DeviceName,
+                Left = s.Bounds.Left,
+                Top = s.Bounds.Top,
+                Largura = s.Bounds.Width,
+                Altura = s.Bounds.Height,
+                EPrimario = s.Primary
+            });
+            i++;
+        }
+        return lista;
     }
 
     public void Dispose()

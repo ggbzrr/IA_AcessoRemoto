@@ -7,7 +7,11 @@ namespace AcessoRemoto.App.Services;
 public class ServicoCompartilhamento
 {
     private readonly ServicoConexao _conexao;
+    private readonly ServicoAcessoAutonomo? _autonomo;
     private bool _suporteConectado;
+    private volatile int _indiceMonitorAlvo;
+    private volatile bool _trocarMonitor;
+    private string? _senhaRecebida;
 
     public string? CodigoSessao { get; private set; }
     public bool SuporteConectado => _suporteConectado;
@@ -18,9 +22,10 @@ public class ServicoCompartilhamento
     public event Func<Task<bool>>? OnSolicitacaoConexao;
     public event Action<string>? OnLog;
 
-    public ServicoCompartilhamento(ServicoConexao conexao)
+    public ServicoCompartilhamento(ServicoConexao conexao, ServicoAcessoAutonomo? autonomo = null)
     {
         _conexao = conexao;
+        _autonomo = autonomo;
         _conexao.OnMensagemRecebida += TratarMensagem;
         _conexao.OnDesconectado += () =>
         {
@@ -46,15 +51,39 @@ public class ServicoCompartilhamento
                     break;
 
                 case TipoMensagem.SolicitacaoConexao:
-                    var aceitar = OnSolicitacaoConexao != null && await OnSolicitacaoConexao.Invoke();
+                    bool aceitar;
+                    if (_autonomo != null && _autonomo.Habilitado && _senhaRecebida != null
+                        && _autonomo.VerificarSenha(_senhaRecebida))
+                    {
+                        aceitar = true;
+                        OnLog?.Invoke("Aceito automaticamente via senha autonoma");
+                    }
+                    else
+                    {
+                        aceitar = OnSolicitacaoConexao != null && await OnSolicitacaoConexao.Invoke();
+                    }
+                    _senhaRecebida = null;
                     var resposta = aceitar ? "aceitar" : "recusar";
                     await _conexao.EnviarAsync(
                         Mensagem.DeTexto(TipoMensagem.RespostaConexao, resposta));
                     break;
 
+                case TipoMensagem.SenhaAutonoma:
+                    _senhaRecebida = msg.PayloadTexto;
+                    break;
+
                 case TipoMensagem.SessaoAceita:
                     _suporteConectado = true;
                     OnSuporteConectou?.Invoke();
+                    break;
+
+                case TipoMensagem.SelecionarMonitor:
+                    var solMon = msg.PayloadJson<SolicitacaoMonitor>();
+                    if (solMon != null)
+                    {
+                        _indiceMonitorAlvo = solMon.Indice;
+                        _trocarMonitor = true;
+                    }
                     break;
 
                 case TipoMensagem.EventoMouse:
@@ -83,86 +112,122 @@ public class ServicoCompartilhamento
     public async Task EnviarVideoAsync(CancellationToken ct, int bitrateMaxKbps = 2000)
     {
         const int fps = 30;
-        const int framesPorSegmento = 15; // ~500ms
+        const int framesPorSegmento = 2;
         int alvoMsPorFrame = 1000 / fps;
 
-        using var captura = new CapturaDxgi();
-        int w = captura.Largura, h = captura.Altura;
-        OnLog?.Invoke($"Captura: {captura.ModoCaptura} {w}x{h}");
-        if (w <= 0 || h <= 0) { OnLog?.Invoke("Captura falhou: dimensoes invalidas"); return; }
-
-        // Encoder precisa de dimensoes pares para NV12.
-        if ((w & 1) != 0) w--;
-        if ((h & 1) != 0) h--;
-
-        // Envia negociacao/info inicial.
-        var caps = new CapacidadesVideo
+        CapturaDxgi? captura = null;
+        EncoderH264? encoder = null;
+        try
         {
-            LarguraMax = w,
-            AlturaMax = h,
-            FpsMax = fps,
-            BitrateMaxKbps = bitrateMaxKbps
-        };
-        await _conexao.EnviarAsync(Mensagem.DeJson(TipoMensagem.NegociarVideo, caps), ct);
+            captura = new CapturaDxgi(_indiceMonitorAlvo);
+            int w = captura.Largura, h = captura.Altura;
+            OnLog?.Invoke($"Captura: {captura.ModoCaptura} {w}x{h}");
+            if (w <= 0 || h <= 0) { OnLog?.Invoke("Captura falhou: dimensoes invalidas"); return; }
+            if ((w & 1) != 0) w--;
+            if ((h & 1) != 0) h--;
 
-        using var encoder = new EncoderH264(w, h, fps, bitrateMaxKbps);
-        OnLog?.Invoke($"Encoder H.264 {w}x{h}@{fps} {bitrateMaxKbps}kbps");
+            SimuladorEntrada.DefinirMonitorAlvo(captura.Left, captura.Top, w, h);
 
-        var sw = new System.Diagnostics.Stopwatch();
-        var swSeg = new System.Diagnostics.Stopwatch();
-        swSeg.Start();
-        int numeroSegmento = 0;
-        long totalBytesEnviados = 0;
-        while (!ct.IsCancellationRequested && _suporteConectado)
-        {
-            try
+            await _conexao.EnviarAsync(Mensagem.DeJson(TipoMensagem.NegociarVideo,
+                new CapacidadesVideo { LarguraMax = w, AlturaMax = h, FpsMax = fps, BitrateMaxKbps = bitrateMaxKbps }), ct);
+
+            var infoMon = new RespostaMonitores
             {
-                sw.Restart();
-                var bgra = captura.CapturarBgra(100);
-                if (bgra == null)
+                Monitores = CapturaDxgi.ListarMonitores(),
+                IndiceAtivo = _indiceMonitorAlvo
+            };
+            await _conexao.EnviarAsync(Mensagem.DeJson(TipoMensagem.InfoMonitores, infoMon), ct);
+
+            encoder = new EncoderH264(w, h, fps, bitrateMaxKbps);
+            OnLog?.Invoke($"Encoder H.264 {w}x{h}@{fps} {bitrateMaxKbps}kbps");
+
+            var sw = new System.Diagnostics.Stopwatch();
+            var swSeg = new System.Diagnostics.Stopwatch();
+            swSeg.Start();
+            int numeroSegmento = 0;
+            long totalBytesEnviados = 0;
+
+            while (!ct.IsCancellationRequested && _suporteConectado)
+            {
+                try
                 {
-                    await Task.Delay(alvoMsPorFrame, ct);
-                    continue;
-                }
-
-                // Se captura retornou com dimensoes diferentes (GDI fallback em tela com borda impar),
-                // ajusta para tamanho par copiando prefixo linha a linha.
-                if (captura.Largura != w || captura.Altura != h)
-                    bgra = AjustarParaTamanhoPar(bgra, captura.Largura, captura.Altura, w, h);
-
-                encoder.EscreverFrameBgra(bgra);
-
-                if (encoder.FramesNoSegmento >= framesPorSegmento)
-                {
-                    var segmento = encoder.FinalizarSegmento();
-                    if (segmento != null && segmento.Length > 0)
+                    if (_trocarMonitor)
                     {
-                        numeroSegmento++;
-                        totalBytesEnviados += segmento.Length;
-                        await _conexao.EnviarAsync(Mensagem.DeBytes(TipoMensagem.FrameVideo, segmento), ct);
-                        if (numeroSegmento % 4 == 0)
+                        _trocarMonitor = false;
+                        var nova = new CapturaDxgi(_indiceMonitorAlvo);
+                        if (nova.Largura <= 0 || nova.Altura <= 0)
                         {
-                            double secs = swSeg.Elapsed.TotalSeconds;
-                            int kbps = secs > 0 ? (int)(totalBytesEnviados * 8 / 1000 / secs) : 0;
-                            OnLog?.Invoke($"Seg #{numeroSegmento} {segmento.Length / 1024}KB ~{kbps}kbps");
+                            nova.Dispose();
+                            OnLog?.Invoke($"Monitor {_indiceMonitorAlvo} invalido, mantendo atual");
+                            await _conexao.EnviarAsync(Mensagem.DeTexto(TipoMensagem.Erro, "Monitor invalido"));
+                        }
+                        else
+                        {
+                            try { encoder.FinalizarSegmento(); } catch { }
+                            encoder.Dispose();
+                            captura.Dispose();
+                            captura = nova;
+                            w = captura.Largura & ~1;
+                            h = captura.Altura & ~1;
+                            encoder = new EncoderH264(w, h, fps, bitrateMaxKbps);
+                            SimuladorEntrada.DefinirMonitorAlvo(captura.Left, captura.Top, w, h);
+                            await _conexao.EnviarAsync(Mensagem.DeJson(TipoMensagem.NegociarVideo,
+                                new CapacidadesVideo { LarguraMax = w, AlturaMax = h, FpsMax = fps, BitrateMaxKbps = bitrateMaxKbps }));
+                            await _conexao.EnviarAsync(Mensagem.DeJson(TipoMensagem.InfoMonitores,
+                                new RespostaMonitores { Monitores = CapturaDxgi.ListarMonitores(), IndiceAtivo = _indiceMonitorAlvo }));
+                            OnLog?.Invoke($"Trocado para monitor {_indiceMonitorAlvo} ({w}x{h})");
+                            continue;
                         }
                     }
-                }
 
-                sw.Stop();
-                int wait = alvoMsPorFrame - (int)sw.ElapsedMilliseconds;
-                if (wait > 0) await Task.Delay(wait, ct);
-            }
-            catch (OperationCanceledException) { break; }
-            catch (Exception ex)
-            {
-                OnLog?.Invoke($"EnviarVideo erro: {ex.Message}");
-                await Task.Delay(500, ct);
+                    sw.Restart();
+                    var bgra = captura.CapturarBgra(100);
+                    if (bgra == null)
+                    {
+                        await Task.Delay(alvoMsPorFrame, ct);
+                        continue;
+                    }
+
+                    if (captura.Largura != w || captura.Altura != h)
+                        bgra = AjustarParaTamanhoPar(bgra, captura.Largura, captura.Altura, w, h);
+
+                    encoder.EscreverFrameBgra(bgra);
+
+                    if (encoder.FramesNoSegmento >= framesPorSegmento)
+                    {
+                        var segmento = encoder.FinalizarSegmento();
+                        if (segmento != null && segmento.Length > 0)
+                        {
+                            numeroSegmento++;
+                            totalBytesEnviados += segmento.Length;
+                            await _conexao.EnviarAsync(Mensagem.DeBytes(TipoMensagem.FrameVideo, segmento), ct);
+                            if (numeroSegmento % 4 == 0)
+                            {
+                                double secs = swSeg.Elapsed.TotalSeconds;
+                                int kbps = secs > 0 ? (int)(totalBytesEnviados * 8 / 1000 / secs) : 0;
+                                OnLog?.Invoke($"Seg #{numeroSegmento} {segmento.Length / 1024}KB ~{kbps}kbps");
+                            }
+                        }
+                    }
+
+                    sw.Stop();
+                    int wait = alvoMsPorFrame - (int)sw.ElapsedMilliseconds;
+                    if (wait > 0) await Task.Delay(wait, ct);
+                }
+                catch (OperationCanceledException) { break; }
+                catch (Exception ex)
+                {
+                    OnLog?.Invoke($"EnviarVideo erro: {ex.Message}");
+                    await Task.Delay(500, ct);
+                }
             }
         }
-
-        // Finaliza segmento residual.
-        try { encoder.FinalizarSegmento(); } catch { }
+        finally
+        {
+            try { encoder?.FinalizarSegmento(); } catch { }
+            try { encoder?.Dispose(); } catch { }
+            try { captura?.Dispose(); } catch { }
+        }
     }
 
     private static byte[] AjustarParaTamanhoPar(byte[] src, int srcW, int srcH, int dstW, int dstH)

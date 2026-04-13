@@ -67,11 +67,20 @@ public static class SimuladorEntrada
 
     #endregion
 
+    private static Rectangle _monitorAlvo = Rectangle.Empty;
+
+    public static void DefinirMonitorAlvo(int left, int top, int largura, int altura)
+    {
+        _monitorAlvo = new Rectangle(left, top, largura, altura);
+    }
+
     public static void MoverMouse(double xRelativo, double yRelativo)
     {
-        var bounds = Screen.PrimaryScreen!.Bounds;
-        int x = (int)(xRelativo * bounds.Width);
-        int y = (int)(yRelativo * bounds.Height);
+        Rectangle bounds = _monitorAlvo.IsEmpty
+            ? (Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080))
+            : _monitorAlvo;
+        int x = bounds.Left + (int)(xRelativo * bounds.Width);
+        int y = bounds.Top + (int)(yRelativo * bounds.Height);
         SetCursorPos(x, y);
     }
 
