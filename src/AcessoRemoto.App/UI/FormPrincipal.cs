@@ -2,10 +2,14 @@ namespace AcessoRemoto.App.UI;
 
 public class FormPrincipal : Form
 {
-    private TextBox _txtServidor = null!;
-    private TextBox _txtPorta = null!;
     private PainelCompartilhar _painelCompartilhar = null!;
     private PainelConectar _painelConectar = null!;
+    private bool _chatAberto;
+    private const int LarguraBase = 700;
+    private const int LarguraChat = 320;
+
+    private const string ServidorRelayHost = "64.181.179.174";
+    private const int ServidorRelayPorta = 7890;
 
     public FormPrincipal()
     {
@@ -16,7 +20,7 @@ public class FormPrincipal : Form
     private void InitUI()
     {
         Text = "Acesso Remoto";
-        ClientSize = new Size(700, 680);
+        ClientSize = new Size(LarguraBase, 680);
         BackColor = Color.FromArgb(30, 30, 46);
         ForeColor = Color.White;
         Font = new Font("Segoe UI", 10F);
@@ -39,52 +43,10 @@ public class FormPrincipal : Form
             Font = new Font("Segoe UI", 18F, FontStyle.Bold),
             ForeColor = Color.FromArgb(137, 180, 250),
             AutoSize = true,
-            Location = new Point(15, 8)
-        };
-
-        var lblServidorLabel = new Label
-        {
-            Text = "Servidor:",
-            AutoSize = true,
-            Location = new Point(15, 45),
-            ForeColor = Color.FromArgb(166, 173, 200),
-            Font = new Font("Segoe UI", 9F)
-        };
-
-        _txtServidor = new TextBox
-        {
-            Text = "64.181.179.174",
-            Location = new Point(80, 42),
-            Size = new Size(150, 25),
-            BackColor = Color.FromArgb(49, 50, 68),
-            ForeColor = Color.White,
-            BorderStyle = BorderStyle.FixedSingle
-        };
-
-        var lblPortaLabel = new Label
-        {
-            Text = ":",
-            AutoSize = true,
-            Location = new Point(234, 45),
-            ForeColor = Color.White,
-            Font = new Font("Segoe UI", 10F, FontStyle.Bold)
-        };
-
-        _txtPorta = new TextBox
-        {
-            Text = "7890",
-            Location = new Point(245, 42),
-            Size = new Size(55, 25),
-            BackColor = Color.FromArgb(49, 50, 68),
-            ForeColor = Color.White,
-            BorderStyle = BorderStyle.FixedSingle
+            Location = new Point(15, 20)
         };
 
         panelTopo.Controls.Add(lblTitulo);
-        panelTopo.Controls.Add(lblServidorLabel);
-        panelTopo.Controls.Add(_txtServidor);
-        panelTopo.Controls.Add(lblPortaLabel);
-        panelTopo.Controls.Add(_txtPorta);
 
         // Separator
         var separator = new Panel
@@ -100,6 +62,7 @@ public class FormPrincipal : Form
             Location = new Point(10, 85),
             ObterConfigServidor = ObterConfig
         };
+        _painelCompartilhar.OnChatToggle += AbrirFecharChat;
 
         // Right panel - Connect
         _painelConectar = new PainelConectar
@@ -114,13 +77,28 @@ public class FormPrincipal : Form
         Controls.Add(_painelConectar);
     }
 
-    private (string servidor, int porta) ObterConfig()
+    private void AbrirFecharChat(PainelChat painel, bool abrir)
     {
-        var servidor = _txtServidor.Text.Trim();
-        if (!int.TryParse(_txtPorta.Text.Trim(), out var porta))
-            porta = 7890;
-        return (servidor, porta);
+        if (abrir && !_chatAberto)
+        {
+            ClientSize = new Size(LarguraBase + LarguraChat, ClientSize.Height);
+            painel.Location = new Point(LarguraBase + 5, 85);
+            painel.Size = new Size(LarguraChat - 10, ClientSize.Height - 90);
+            Controls.Add(painel);
+            painel.Visible = true;
+            _chatAberto = true;
+        }
+        else if (!abrir && _chatAberto)
+        {
+            Controls.Remove(painel);
+            painel.Visible = false;
+            ClientSize = new Size(LarguraBase, ClientSize.Height);
+            _chatAberto = false;
+        }
     }
+
+    private (string servidor, int porta) ObterConfig() =>
+        (ServidorRelayHost, ServidorRelayPorta);
 
     private void FormPrincipal_FormClosing(object? sender, FormClosingEventArgs e)
     {

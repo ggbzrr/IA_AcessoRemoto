@@ -1,3 +1,4 @@
+using System.Threading.Channels;
 using AcessoRemoto.Comum;
 using AcessoRemoto.App.Video;
 using AcessoRemoto.App.Win32;
@@ -13,6 +14,16 @@ public class ServicoCompartilhamento
     private volatile int _indiceMonitorAlvo;
     private volatile bool _trocarMonitor;
     private string? _senhaRecebida;
+
+    // Canal dedicado para eventos de input — desacopla da thread de rede
+    private readonly Channel<Mensagem> _filaInput = Channel.CreateBounded<Mensagem>(
+        new BoundedChannelOptions(64)
+        {
+            FullMode = BoundedChannelFullMode.DropOldest,
+            SingleReader = true
+        });
+    private CancellationTokenSource? _ctsInput;
+    private Task? _workerInput;
 
     public string? CodigoSessao { get; private set; }
     public bool SuporteConectado => _suporteConectado;
@@ -32,6 +43,7 @@ public class ServicoCompartilhamento
         {
             _suporteConectado = false;
             PararClipboard();
+            PararWorkerInput();
             OnSuporteDesconectou?.Invoke();
         };
     }
@@ -99,6 +111,7 @@ public class ServicoCompartilhamento
                 case TipoMensagem.SessaoAceita:
                     _suporteConectado = true;
                     IniciarClipboard();
+                    IniciarWorkerInput();
                     OnSuporteConectou?.Invoke();
                     break;
 
@@ -117,11 +130,11 @@ public class ServicoCompartilhamento
                     break;
 
                 case TipoMensagem.EventoMouse:
-                    TratarEventoMouse(msg);
+                    _filaInput.Writer.TryWrite(msg);
                     break;
 
                 case TipoMensagem.EventoTeclado:
-                    TratarEventoTeclado(msg);
+                    _filaInput.Writer.TryWrite(msg);
                     break;
 
                 case TipoMensagem.Desconectar:
@@ -133,8 +146,7 @@ public class ServicoCompartilhamento
         }
         catch (Exception ex)
         {
-            _conexao.Protocolo?.ToString(); // keep reference alive
-            System.Diagnostics.Debug.WriteLine($"ServicoCompartilhamento.TratarMensagem erro: {ex.Message}");
+            OnLog?.Invoke($"TratarMensagem erro: {ex.Message}");
         }
     }
 
@@ -185,6 +197,8 @@ public class ServicoCompartilhamento
                     if (_trocarMonitor)
                     {
                         _trocarMonitor = false;
+                        // Descartar eventos de input pendentes com coordenadas do monitor anterior
+                        while (_filaInput.Reader.TryRead(out _)) { }
                         var nova = new CapturaDxgi(_indiceMonitorAlvo);
                         if (nova.Largura <= 0 || nova.Altura <= 0)
                         {
@@ -271,6 +285,40 @@ public class ServicoCompartilhamento
         for (int y = 0; y < copyH; y++)
             Buffer.BlockCopy(src, y * srcRow, dst, y * dstRow, copyRow);
         return dst;
+    }
+
+    private void IniciarWorkerInput()
+    {
+        PararWorkerInput();
+        _ctsInput = new CancellationTokenSource();
+        _workerInput = Task.Run(() => LoopInputAsync(_ctsInput.Token));
+    }
+
+    private void PararWorkerInput()
+    {
+        try { _ctsInput?.Cancel(); } catch { }
+        _ctsInput = null;
+        _workerInput = null;
+    }
+
+    private async Task LoopInputAsync(CancellationToken ct)
+    {
+        try
+        {
+            await foreach (var msg in _filaInput.Reader.ReadAllAsync(ct))
+            {
+                try
+                {
+                    if (msg.Tipo == TipoMensagem.EventoMouse)
+                        TratarEventoMouse(msg);
+                    else if (msg.Tipo == TipoMensagem.EventoTeclado)
+                        TratarEventoTeclado(msg);
+                }
+                catch (Exception ex) { OnLog?.Invoke($"Erro input: {ex.Message}"); }
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { OnLog?.Invoke($"LoopInput encerrado: {ex.Message}"); }
     }
 
     private void TratarEventoMouse(Mensagem mensagem)

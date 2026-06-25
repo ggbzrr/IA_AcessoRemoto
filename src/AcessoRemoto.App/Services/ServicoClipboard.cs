@@ -50,6 +50,19 @@ public sealed class ServicoClipboard : IDisposable
     private void TratarMudancaLocal()
     {
         if (_disposed) return;
+        // Delay fora do WndProc para não bloquear o message pump do Windows.
+        // Thread.Sleep aqui causaria freeze de teclado e mouse.
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(50);
+            if (_disposed) return;
+            _uiCtx?.Post(_ => LerClipboard(), null);
+        });
+    }
+
+    private void LerClipboard()
+    {
+        if (_disposed) return;
         try
         {
             if (!Clipboard.ContainsText()) return;

@@ -21,6 +21,11 @@ public class PainelCompartilhar : UserControl
     private Panel _panelIndicador = null!;
     private TextBox _txtLog = null!;
     private ComboBox _cmbQualidade = null!;
+    private Button _btnChat = null!;
+    private bool _chatAberto;
+
+    public PainelChat ChatPanel { get; } = new PainelChat();
+    public event Action<PainelChat, bool>? OnChatToggle;
 
     public Func<(string servidor, int porta)>? ObterConfigServidor;
 
@@ -31,7 +36,7 @@ public class PainelCompartilhar : UserControl
 
     private void InitUI()
     {
-        Size = new Size(320, 560);
+        Size = new Size(320, 780);
         BackColor = Color.FromArgb(30, 30, 46);
 
         var lblTitulo = new Label
@@ -171,13 +176,29 @@ public class PainelCompartilhar : UserControl
             Multiline = true,
             ReadOnly = true,
             ScrollBars = ScrollBars.Vertical,
-            Location = new Point(10, 415),
-            Size = new Size(300, 135),
+            Location = new Point(10, 315),
+            Size = new Size(300, 100),
             BackColor = Color.FromArgb(24, 24, 37),
             ForeColor = Color.FromArgb(166, 173, 200),
             BorderStyle = BorderStyle.FixedSingle,
             Font = new Font("Consolas", 8.5F)
         };
+
+        _btnChat = new Button
+        {
+            Text = "Chat ▶",
+            AutoSize = false,
+            Size = new Size(300, 28),
+            Location = new Point(10, 425),
+            ForeColor = Color.White,
+            BackColor = Color.FromArgb(60, 60, 90),
+            FlatStyle = FlatStyle.Flat,
+            Font = new Font("Segoe UI", 9F),
+            Enabled = false,
+            Cursor = Cursors.Hand
+        };
+        _btnChat.FlatAppearance.BorderSize = 0;
+        _btnChat.Click += (_, _) => ToggleChat();
 
         Controls.Add(lblTitulo);
         Controls.Add(lblSubtitulo);
@@ -188,9 +209,25 @@ public class PainelCompartilhar : UserControl
         Controls.Add(_btnEncerrar);
         Controls.Add(grpConfig);
         Controls.Add(_txtLog);
+        Controls.Add(_btnChat);
     }
 
-private void Log(string texto)
+    private void ToggleChat()
+    {
+        _chatAberto = !_chatAberto;
+        _btnChat.Text = _chatAberto ? "Chat ◀" : "Chat ▶";
+        OnChatToggle?.Invoke(ChatPanel, _chatAberto);
+    }
+
+    private void FecharChat()
+    {
+        if (!_chatAberto) return;
+        _chatAberto = false;
+        _btnChat.Text = "Chat ▶";
+        OnChatToggle?.Invoke(ChatPanel, false);
+    }
+
+    private void Log(string texto)
     {
         if (InvokeRequired) { Invoke(() => Log(texto)); return; }
         _txtLog.AppendText($"[{DateTime.Now:HH:mm:ss}] {texto}\r\n");
@@ -241,6 +278,11 @@ private void Log(string texto)
                 _chat = new ServicoChat(_conexao!, "Host");
                 _transferencia = new ServicoTransferenciaArquivos(_conexao!);
                 _transferencia.OnLog += Log;
+                Invoke(() =>
+                {
+                    ChatPanel.Vincular(_chat);
+                    _btnChat.Enabled = true;
+                });
                 _ = Task.Run(() => _compartilhamento!.EnviarVideoAsync(_cts!.Token, _bitrateMaxKbps));
             };
 
@@ -261,6 +303,12 @@ private void Log(string texto)
             {
                 AtualizarStatus("Suporte desconectou", Color.FromArgb(249, 226, 175));
                 Log("Suporte desconectou.");
+                Invoke(() =>
+                {
+                    FecharChat();
+                    ChatPanel.Desvincular();
+                    _btnChat.Enabled = false;
+                });
             };
 
             await _conexao.ConectarAsync(servidor, porta, _cts.Token);
@@ -295,6 +343,9 @@ private void Log(string texto)
     private void ResetarUI()
     {
         if (InvokeRequired) { Invoke(ResetarUI); return; }
+        FecharChat();
+        ChatPanel.Desvincular();
+        _btnChat.Enabled = false;
         _sessaoAtiva = false;
         _btnGerar.Enabled = true;
         _btnEncerrar.Visible = false;
